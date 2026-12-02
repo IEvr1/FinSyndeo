@@ -1,15 +1,46 @@
 "use client";
 
 import type { ReactNode } from "react";
+import { formatMoney } from "@/lib/catalogues/currencies";
+import { industryLabel } from "@/lib/catalogues/industries";
 import {
+  FINANCE_CONTACT_KEYS as K,
   FINANCE_PURPOSES,
+  FINANCE_STEP,
   FINANCE_TIMELINES,
-  financePurposeKey,
+  FINANCE_WEBSITE_STATUS,
+  financeBranch,
+  financeStageLabel,
+  isPartnershipForm,
 } from "@/lib/questionnaire/financing-config";
 import {
   activeAuditedYears,
+  activeBanks,
+  activeEntityHolders,
   activeFinanceFacilities,
-} from "@/lib/questionnaire/validate-financing";
+  activeFinancialYear,
+  activeProfit,
+  activeRefinanceTargets,
+  activeTurnover,
+  activePurposeKey,
+  bool,
+  financeCapacityLabel,
+  financeIndustryIds,
+  financePersons,
+  financeWebsiteStatus,
+  num,
+  ownershipCoverage,
+  percentagesApply,
+  personNationalities,
+  quickCheckStructures,
+  resolveFinanceCurrency,
+  securityYes,
+  str,
+  structureApplies,
+  timelineIsSpecificDate,
+  existingFinancingYes,
+} from "@/lib/questionnaire/financing-helpers";
+import { licenceState } from "@/lib/questionnaire/merchant-helpers";
 import type { CountryPickers, QuestionnaireValues } from "@/lib/questionnaire/types";
 
 type Props = {
@@ -53,165 +84,224 @@ function Section({
   );
 }
 
-function purposeLabel(raw: string): string {
-  const key = financePurposeKey(raw);
-  return FINANCE_PURPOSES.find((p) => p.key === key)?.label ?? raw;
+/** Money with its own currency; unknown stays labelled unknown and a deliberate zero stays zero. */
+function money(amount: number | null, currency: string | null, unknown = "Not provided"): string {
+  if (amount === null) return unknown;
+  return currency ? formatMoney(amount, currency) : String(amount);
 }
 
-function timelineLabel(raw: string): string {
-  return FINANCE_TIMELINES.find((t) => t.value === raw)?.label ?? raw;
-}
-
+/**
+ * FN14: compact, complete, editable review. Active facts only. Purpose, financing amount/currency, term, timing,
+ * revenue year/reporting currency and security valuation are separately scoped; pre-revenue, unknowns and all selected
+ * audited years are shown accurately. Inactive lender/collateral/group fields, onboarding and the removed cross-service
+ * preferences never appear. Reviewing does not submit or contact a lender.
+ */
 export function FinancingSummary({ values, pickers, onEdit }: Props) {
-  const purposeKey = financePurposeKey(String(values["finance-purpose"] ?? ""));
-  const existing = String(values["finance-existing"] ?? "");
-  const security = String(values["finance-security"] ?? "");
-  const auditedYears = activeAuditedYears(values);
+  const purposeKey = activePurposeKey(values);
+  const branch = financeBranch(purposeKey);
+  const purposeLabel = FINANCE_PURPOSES.find((p) => p.key === purposeKey)?.label ?? "";
+  const financingCurrency = resolveFinanceCurrency(values["finance-currency"], values["finance-currency-other"]);
+  const reportingCurrency = resolveFinanceCurrency(values["finance-report-currency"], values["finance-report-currency-other"]);
+  const ids = financeIndustryIds(values, pickers);
+  const lic = licenceState(values, ids);
+  const website = financeWebsiteStatus(values);
+  const timeline = str(values["finance-timeline"]);
+  const termUnknown = bool(values["finance-term-unknown"]);
   const facilities = activeFinanceFacilities(values);
-  const banking = String(values["finance-existing-banking"] || values["existing-banking"] || "");
-  const termUnknown = values["finance-term-unknown"] === true;
+  const targets = activeRefinanceTargets(values);
+  const years = activeAuditedYears(values);
+  const turnover = activeTurnover(values);
+  const profit = activeProfit(values);
+  const year = activeFinancialYear(values);
+  const banks = activeBanks(values);
+  const holders = activeEntityHolders(values);
+  const persons = financePersons(values);
+  const partnership = isPartnershipForm(str(values["entity-type"]));
+  const pct = percentagesApply(values);
+  const secYes = securityYes(values);
+  const offices = str(values.offices || values["office-status"]);
+  const audited = str(values["finance-audited"]);
+  const lang = str(values["relationship-manager-language"]);
 
   return (
     <div className="financing-summary">
       <p className="lead">
-        Review your answers before finding potential matches. Matching is not loan approval and does not contact a
-        lender.
+        Review your answers before checking results. Matching is not loan approval, and reviewing does not submit anything
+        or contact a lender.
       </p>
 
-      <Section title="Entity details" step={1} onEdit={onEdit}>
-        <Row label="Registered entity name" value={String(values["company-name"] ?? "")} />
-        <Row label="Incorporation jurisdiction" value={String(values.incorporation ?? "")} />
+      <Section title="Contact and authority" step={FINANCE_STEP.contact} onEdit={onEdit}>
+        <Row label="Main contact" value={[str(values[K.name]), str(values[K.email])].filter(Boolean).join(" · ")} />
+        <Row label="Capacity" value={financeCapacityLabel(values)} />
+        <Row
+          label="Authority"
+          value={
+            str(values[K.authorityStatus]) === "accepted"
+              ? "Accepted"
+              : values[K.declaration] === true
+                ? "Declared by an authorised director / partner or member"
+                : str(values[K.authorityStatus])
+          }
+        />
+        <Row label="Authorised signatory" value={[str(values[K.signatoryName]), str(values[K.signatoryEmail])].filter(Boolean).join(" · ")} />
+      </Section>
+
+      <Section title="Entity details" step={FINANCE_STEP.entity} onEdit={onEdit}>
+        <Row label="Registered entity name" value={str(values["company-name"])} />
+        <Row label="Legal entity type" value={str(values["entity-type"])} />
+        <Row label="Incorporation jurisdiction" value={str(values.incorporation)} />
+        <Row label="Incorporation date" value={str(values["incorporation-date"])} />
         <Row
           label="Registration identifier"
-          value={
-            values["registration-notissued"] === true
-              ? `Exception: ${String(values["registration-exception-reason"] ?? "")}`
-              : String(values.registration ?? "")
-          }
-        />
-        <Row label="Legal entity type" value={String(values["entity-type"] ?? "")} />
-      </Section>
-
-      <Section title="Business activity" step={2} onEdit={onEdit}>
-        <Row label="Industry" value={String(values.industry ?? "")} />
-        <Row label="Activity description" value={String(values.activity ?? "")} />
-        <Row
-          label="Website"
-          value={
-            String(values["finance-website-status"] ?? values["website-status"] ?? "") === "available"
-              ? String(values.website ?? "")
-              : String(values["finance-website-status"] ?? values["website-status"] ?? values.website ?? "")
-          }
+          value={bool(values["registration-notissued"]) ? `None issued — ${str(values["registration-exception-reason"])}` : str(values.registration)}
         />
       </Section>
 
-      <Section title="Financing need" step={12} onEdit={onEdit}>
-        <Row label="Purpose" value={purposeLabel(String(values["finance-purpose"] ?? ""))} />
-        {purposeKey === "other" && (
-          <Row label="Other purpose" value={String(values["finance-other-text"] ?? "")} />
-        )}
-        <Row
-          label="Amount sought"
-          value={
-            String(values["finance-amount"] ?? "") && String(values["finance-currency"] ?? "")
-              ? `${values["finance-amount"]} ${values["finance-currency"]}`
-              : ""
-          }
-        />
-        <Row label="Use of funds" value={String(values["finance-use"] ?? "")} />
-        <Row label="Timing" value={timelineLabel(String(values["finance-timeline"] ?? ""))} />
-        {String(values["finance-timeline"]) === "specific_date" && (
-          <Row label="Required date" value={String(values["finance-date"] ?? "")} />
-        )}
-        <Row
-          label="Preferred repayment term"
-          value={termUnknown ? "Not yet sure" : String(values["finance-term"] ?? "") ? `${values["finance-term"]} years` : ""}
-        />
-      </Section>
-
-      <Section title="Business and project" step={13} onEdit={onEdit}>
-        <Row label="Stage" value={String(values["finance-stage"] ?? "")} />
-        <Row label="Project / asset location" value={String(values["finance-project-country"] ?? "")} />
-        {purposeKey === "maritime_vessel_finance" && (
-          <Row label="Vessel / investment details" value={String(values["finance-vessel-details"] ?? "")} />
-        )}
-        <Row label="Brief update" value={String(values["finance-project"] ?? "")} />
-        <Row label="Revenue status" value={String(values["finance-revenue-status"] ?? "")} />
-        <Row label="Reporting currency" value={String(values["finance-report-currency"] ?? "")} />
-        {String(values["finance-revenue"] ?? "").trim() !== "" && (
+      <Section title="Business activity" step={FINANCE_STEP.business} onEdit={onEdit}>
+        <Row label="Website" value={website === "available" ? str(values.website) : FINANCE_WEBSITE_STATUS.find((s) => s.value === website)?.label} />
+        <Row label="Industries" value={ids.map(industryLabel).join("; ")} />
+        <Row label="Business activity" value={str(values.activity)} />
+        {lic.needsDetails && (
           <Row
-            label="Latest annual revenue"
-            value={`${values["finance-revenue"]} (${values["finance-revenue-year"] ?? "year not set"})`}
+            label="Licence / authorisation"
+            value={`${str(values["licence-name"])} · ref ${str(values["licence-number"])} · ${str(values["licence-authority"])} · ${str(values["licence-jurisdiction"])}`}
           />
         )}
-        {String(values["finance-profit"] ?? "").trim() !== "" && (
-          <Row label="Profit or loss" value={String(values["finance-profit"] ?? "")} />
-        )}
-        <Row label="Audited statements available" value={String(values["finance-audited"] ?? "")} />
-        {auditedYears.length > 0 && (
-          <Row label="Available audited years" value={auditedYears.join(", ")} />
-        )}
+        {lic.clarification && <Row label="Licence" value="To be clarified" />}
+        <Row label="Offices" value={offices.replace(/_/g, " ")} />
+        <Row label="Employees" value={str(values.employees)} />
       </Section>
 
-      <Section title="Financing and security" step={14} onEdit={onEdit}>
-        <Row label="Existing financing" value={existing} />
-        {existing === "Yes" &&
-          facilities.map((f, i) => (
+      <Section title="Financing need" step={FINANCE_STEP.need} onEdit={onEdit}>
+        <Row label="Primary purpose" value={purposeLabel} />
+        {purposeKey === "other" && <Row label="Purpose explanation" value={str(values["finance-other-text"])} />}
+        <Row label="Financing amount" value={money(num(values["finance-amount"]), financingCurrency || null, "")} />
+        <Row label="Financing currency" value={financingCurrency} />
+        <Row label="Use of funds" value={str(values["finance-use"])} />
+        <Row
+          label="When needed"
+          value={
+            timelineIsSpecificDate(timeline)
+              ? `On ${str(values["finance-date"])}`
+              : (FINANCE_TIMELINES.find((t) => t.value === timeline)?.label ?? "")
+          }
+        />
+        <Row label="Preferred repayment term" value={termUnknown ? "Not yet sure" : str(values["finance-term"]) ? `${str(values["finance-term"])} years` : ""} />
+      </Section>
+
+      <Section title="Business and project" step={FINANCE_STEP.project} onEdit={onEdit}>
+        <Row label={financeStageLabel(purposeKey)} value={str(values["finance-stage"])} />
+        {(branch === "project" || branch === "maritime") && <Row label="Project / asset location" value={str(values["finance-project-country"])} />}
+        {structureApplies(values) && (
+          <>
+            <Row label="Financing structure" value={str(values["finance-structure"])} />
+            <Row label="Quick Check preliminary preferences" value={quickCheckStructures(pickers).join(", ")} />
+          </>
+        )}
+        {branch === "maritime" && (
+          <>
+            <Row label="Vessel type" value={str(values["finance-vessel-type"])} />
+            <Row label="Purchase or refit" value={str(values["finance-vessel-activity"])} />
+            <Row label="Intended use" value={str(values["finance-vessel-use"])} />
+            <Row label="Proposed owner" value={str(values["finance-vessel-owner"])} />
+          </>
+        )}
+        <Row label="Brief project or business update" value={str(values["finance-update"])} />
+        <Row label="Revenue status" value={str(values["finance-revenue-status"])} />
+        <Row label="Financial reporting currency" value={reportingCurrency} />
+        {turnover !== null && <Row label={`Annual revenue / turnover${year ? ` (${year})` : ""}`} value={money(turnover, reportingCurrency || null)} />}
+        {profit !== null && <Row label={`Profit or loss${year ? ` (${year})` : ""}`} value={money(profit, reportingCurrency || null)} />}
+        <Row
+          label="Audited statements could be provided"
+          value={audited}
+        />
+        {audited === "Yes" && <Row label="Available audited financial years" value={years.length ? years.join(", ") : "None selected"} />}
+      </Section>
+
+      <Section title="Financing and security" step={FINANCE_STEP.security} onEdit={onEdit}>
+        <Row label="Existing financing" value={str(values["finance-existing"])} />
+        {existingFinancingYes(values) &&
+          facilities.map((f) => (
             <Row
-              key={i}
-              label={`Facility ${i + 1}`}
-              value={`${f.lender} — ${f.type}; ${f.amount} ${f.currency}; maturity ${f.maturity}`}
+              key={f.index}
+              label={`Facility ${f.index + 1}`}
+              value={[
+                f.lender,
+                f.type,
+                `outstanding ${money(f.amount, f.currency || null)}`,
+                f.maturityUnknown ? "final repayment date not yet known" : f.maturity ? `final repayment ${f.maturity}` : "",
+              ]
+                .filter(Boolean)
+                .join(" · ")}
             />
           ))}
-        {purposeKey === "refinancing" && existing === "Yes" && (
-          <Row label="Refinancing targets" value={String(values["finance-refinance"] ?? "")} />
+        {targets.length > 0 && (
+          <Row
+            label="Facilities to be refinanced"
+            value={targets.map((i) => `Facility ${i + 1} (${facilities.find((f) => f.index === i)?.lender ?? ""})`).join("; ")}
+          />
         )}
-        <Row label="Security available" value={security} />
-        {security === "Yes" && (
+        <Row label="Guarantees or assets available" value={str(values["finance-security"])} />
+        {secYes && (
           <>
-            <Row label="Assets / guarantees" value={String(values["finance-security-details"] ?? "")} />
+            <Row label="Security description" value={str(values["finance-security-details"])} />
+            <Row label="Owned / provided by" value={str(values["finance-security-owner"])} />
             <Row
-              label="Estimated value"
+              label="Estimated value (valuation currency)"
               value={
-                String(values["finance-security-value"] ?? "")
-                  ? `${values["finance-security-value"]} ${values["finance-security-currency"] ?? ""}`
-                  : ""
+                bool(values["finance-security-value-unknown"]) || str(values["finance-security-value"]) === ""
+                  ? "Not yet known"
+                  : money(
+                      num(values["finance-security-value"]),
+                      resolveFinanceCurrency(values["finance-security-currency"], values["finance-security-currency-other"]) || null
+                    )
               }
             />
-            <Row label="Already pledged" value={String(values["finance-pledged"] ?? "")} />
+            <Row label="Already pledged or committed" value={str(values["finance-pledged"])} />
           </>
         )}
       </Section>
 
-      <Section title="Existing banking" step={39} onEdit={onEdit}>
-        <Row label="Existing banking relationship" value={banking} />
-        {(banking === "Yes" || banking === "Previously held now closed") && (
-          <>
-            <Row label="Bank name" value={String(values["bank-name"] ?? "")} />
-            <Row label="Bank country" value={String(values["bank-country"] ?? pickers["bank-country"]?.[0] ?? "")} />
-          </>
+      <Section title="Current banking" step={FINANCE_STEP.banking} onEdit={onEdit}>
+        {banks.length === 0 ? (
+          <Row label="Current banking relationships" value={str(values["finance-existing-banking"]) === "Yes" ? "None named" : str(values["finance-existing-banking"]) || "Not provided"} />
+        ) : (
+          banks.map((b, i) => <Row key={i} label={`Institution ${i + 1}`} value={[b.name, b.country].filter(Boolean).join(" · ")} />)
         )}
       </Section>
 
-      <Section title="Ownership and group" step={4} onEdit={onEdit}>
-        <Row label="Part of a group" value={String(values.group ?? "")} />
-        {String(values.group) === "Yes" && (
-          <Row label="Group name" value={String(values["group-name"] ?? "") || "Not provided"} />
-        )}
-        <Row
-          label="Corporate shareholders / partners / members"
-          value={String(values.corporate ?? "")}
-        />
+      <Section title="Ownership and group" step={FINANCE_STEP.ownership} onEdit={onEdit}>
+        <Row label="Part of a group" value={str(values.group) === "Yes" ? `Yes${str(values["group-name"]) ? ` (${str(values["group-name"])})` : ""}` : str(values.group)} />
+        {partnership && <Row label="Fixed partner / member interests" value={str(values["finance-fixed-interests"])} />}
+        <Row label={partnership ? "Legal-entity partners / members" : "Legal-entity shareholders"} value={str(values.corporate)} />
+        {holders.map((h) => (
+          <Row
+            key={h.id}
+            label={`Entity: ${str(h.legalName)}`}
+            value={[str(h.jurisdiction), pct && str(h.interest) ? `${str(h.interest)}%` : ""].filter(Boolean).join(" · ")}
+          />
+        ))}
+        {persons.map((p) => (
+          <Row
+            key={p.id}
+            label={`${pct ? (partnership ? "Partner / member" : "Beneficial owner") : "Control person"}: ${str(p.fullName)}`}
+            value={[
+              pct ? `${str(p.ownership)}%` : str(p.basis),
+              str(p.holding),
+              `born ${str(p.dob)}`,
+              `nationalities ${personNationalities(p, pickers).join(", ")}`,
+              `resident in ${str(p.residence)}`,
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+          />
+        ))}
+        {pct && persons.length > 0 && <Row label="Ownership coverage" value={`${ownershipCoverage(persons).toFixed(2)}%`} />}
+        <Row label="Unconfirmed ownership structure" value={str(values["ownership-clarification"])} />
       </Section>
 
-      <Section title="Contact" step={5} onEdit={onEdit}>
-        <Row label="Contact name" value={String(values["contact-name"] ?? "")} />
-        <Row label="Contact email" value={String(values["contact-email"] ?? "")} />
-        <Row label="Capacity" value={String(values["representative-role"] ?? "")} />
-        <Row
-          label="Preferred relationship-manager language"
-          value={String(values["relationship-manager-language"] ?? "")}
-        />
+      <Section title="Relationship language" step={FINANCE_STEP.language} onEdit={onEdit}>
+        <Row label="Preferred relationship-manager language" value={lang === "Other" ? str(values["relationship-manager-language-other"]) || "Other" : lang || "No preference"} />
       </Section>
     </div>
   );

@@ -1,148 +1,96 @@
 /**
- * Merchant / combined questionnaire validation (MC01–MC23, MB01–MB06).
+ * Merchant acquiring questionnaire validation (Doc 03: MC01–MC13).
+ *
+ * Journey: Quick Check (61) -> Contact and authority (62) -> Entity (63) -> Business activity (2) -> Payment
+ * channels (7) -> Customer markets and payment methods (8) -> Processing history (9) -> Settlement (11) ->
+ * Ownership and control (4) -> Review (40). Pages 3, 5 and 10 are retired. Hidden branches never raise errors.
  */
 
-import { getSelectableCountries } from "@/lib/country-policy";
+import { isKnownIsoCurrencyCode } from "@/lib/catalogues/currencies";
+import { industryById } from "@/lib/catalogues/industries";
 import { sharesReconcile } from "@/lib/matching/contract/merchant-math";
 import { EU } from "@/lib/provider-apply/config";
 import {
   CONTACT_CAPACITIES,
-  MERCHANT_BANK_ACCOUNT_TYPES,
-  MERCHANT_BANK_CURRENCIES,
-  MERCHANT_FIND_BANK_KEY,
+  MERCHANT_CARD_COUNT_KEY,
+  MERCHANT_CARD_VOLUME_EUR_KEY,
+  MERCHANT_CHECKOUT_STATUS,
+  MERCHANT_CONTACT_KEYS,
+  MERCHANT_EU_AGENT_KEYS,
+  MERCHANT_FLOW_PAGES,
   MERCHANT_FULFILMENT,
+  MERCHANT_HISTORY_KEYS,
   MERCHANT_HISTORY_STATUS,
   MERCHANT_LICENCE_ANSWERS,
   MERCHANT_OFFICE_STATUS,
-  MERCHANT_PRIORITY_LEVELS,
-  MERCHANT_RECEIVING_ACCOUNT_ANSWERS,
+  MERCHANT_OWN_BANK_BLOCK,
+  MERCHANT_OWN_BANK_KEY,
+  MERCHANT_QC_KEYS,
+  MERCHANT_QC_PICKER,
+  MERCHANT_QC_VOLUME_BANDS,
   MERCHANT_SALES_ROLE,
-  MERCHANT_SETTLEMENT_CURRENCIES,
+  MERCHANT_SETTLEMENT_BOTH_MODES,
+  MERCHANT_SETTLEMENT_KEYS,
   MERCHANT_SETTLEMENT_TYPE,
   MERCHANT_SHARE_TOLERANCE,
+  MERCHANT_UBO_KEYS,
   MERCHANT_WEBSITE_STATUS,
-  bankAcctKey,
-  bankCurrKey,
-  bankCurrLevelKey,
-  bankInAmountKey,
-  bankInCountKey,
-  bankOutAmountKey,
-  bankOutCountKey,
+  channelKey,
   chargebackCountKey,
   chargebackRatioKey,
   chargebackUnavailableKey,
-  channelKey,
   formatChargebackMonthLabel,
   isMerchantEntityTypeAllowed,
   isPlatformOther,
-  lastSixCompletedMonths,
   marketsKey,
+  methodDef,
   parseMarkets,
-  payPatternKey,
+  parseMethodRows,
   platformOtherKey,
-  receivingRailsForCurrency,
+  receiveNotSureKey,
+  receiveRailKey,
   salesRoleKey,
-  settlementCurrencyKey,
-  settlementTypeKey,
   type MerchantMarketRow,
+  type MerchantMethodRow,
 } from "./merchant-config";
+import {
+  SETTLE_OTHER_PICKER,
+  activeCryptoPairs,
+  activeSettlementCurrencies,
+  applicableHistoryMonths,
+  bool,
+  checkoutSameAsWebsite,
+  companyWebsiteUsable,
+  effectiveCheckoutUrl,
+  euAgentState,
+  industryLabelsFor,
+  isCrmIndustry,
+  isEcommerce,
+  isIncorporatedInEu,
+  isMeaningfulActivity,
+  isValidUrl,
+  isValidYearMonth,
+  licenceState,
+  marketAllocations,
+  meaningful,
+  merchantCapacity,
+  merchantIndustryIds,
+  merchantNeedsAuthorityRoute,
+  normaliseCapacity,
+  normaliseCheckoutStatus,
+  num,
+  parseJsonList,
+  receivingRailOptions,
+  selectableMarketCountries,
+  settlementIncludesCrypto,
+  settlementIncludesFiat,
+  settlementSplit,
+  str,
+  websiteStatusOf,
+  marketRegionId,
+} from "./merchant-helpers";
+import { isPastDate, isValidEmail } from "./pb-helpers";
 import type { CountryPickers, QuestionnaireValues } from "./types";
-
-function str(v: unknown): string {
-  return String(v ?? "").trim();
-}
-
-function bool(v: unknown): boolean {
-  return v === true || v === "true" || v === "Yes" || v === "on";
-}
-
-function isFiller(text: string): boolean {
-  const t = text.trim();
-  if (!t) return true;
-  if (t.length === 1) return true;
-  if (/^(.)\1+$/i.test(t)) return true;
-  const fillers = new Set(["n/a", "na", "none", "test", "asdf", "xxx", "tba", "tbd", ".", "-", "--"]);
-  if (fillers.has(t.toLowerCase())) return true;
-  return false;
-}
-
-function meaningful(text: string): boolean {
-  return !isFiller(text);
-}
-
-function parseJsonList<T>(raw: unknown): T[] {
-  if (Array.isArray(raw)) return raw as T[];
-  if (typeof raw === "string" && raw.trim()) {
-    try {
-      const parsed = JSON.parse(raw) as T[];
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return [];
-    }
-  }
-  return [];
-}
-
-function num(v: unknown): number | null {
-  if (v === "" || v === null || v === undefined) return null;
-  const n = Number(String(v).replace(/,/g, "").trim());
-  return Number.isFinite(n) ? n : null;
-}
-
-function isWholeNonNegative(n: number): boolean {
-  return Number.isFinite(n) && n >= 0 && Number.isInteger(n);
-}
-
-/** Basic region → member countries for Italy+Europe style overlap checks (MC08). */
-const REGION_COUNTRIES: Record<string, readonly string[]> = {
-  "European Union (EU)": EU,
-  Europe: EU,
-  "Other Europe": [
-    "Albania",
-    "Andorra",
-    "Belarus",
-    "Bosnia & Herzegovina",
-    "Iceland",
-    "Liechtenstein",
-    "Moldova",
-    "Monaco",
-    "Montenegro",
-    "North Macedonia",
-    "Norway",
-    "Russia",
-    "San Marino",
-    "Serbia",
-    "Switzerland",
-    "Ukraine",
-    "United Kingdom",
-    "Vatican City",
-  ],
-  "United Kingdom": ["United Kingdom"],
-  "United States": ["United States"],
-  Canada: ["Canada"],
-};
-
-const UBO_COVERAGE_TARGET = 75;
-
-type MerchantCorporateShareholder = {
-  id: string;
-  jurisdiction: string;
-  shareholding: string;
-};
-
-type MerchantUbo = {
-  id: string;
-  ownership: string;
-  nationalities?: string[];
-  residence?: string;
-};
-
-type MerchantGoverningRole = {
-  id: string;
-  role?: string;
-  nationalities?: string[];
-  residence?: string;
-};
 
 export type MerchantValidationResult = {
   message: string;
@@ -161,28 +109,28 @@ function result(fields: Record<string, string>): MerchantValidationResult | null
   return { message, fields, firstField };
 }
 
-/** True when the assessment is on the merchant or combined applicant path. */
+/* ─── route resolution ──────────────────────────────────────────────────── */
+
+/** True when the assessment is on the merchant path (legacy "both" drafts still resolve here). */
 export function isMerchantRoute(values: QuestionnaireValues): boolean {
   const accountType = str(values["account-type"]);
   return accountType === "merchant" || accountType === "both";
 }
 
 /**
- * Active service scope for merchant journeys.
- * Both-at-start and merchant + find-bank Yes produce the same combined scope (MB01/MB02).
+ * G01: Merchant plus bank is not a combined assessment. Only a legacy draft that was saved with
+ * `account-type = both` resolves to "both"; the new UI never offers it and the Settlement bank-assist toggle is gone.
  */
 export function resolveMerchantServiceScope(values: QuestionnaireValues): "merchant" | "both" {
-  const accountType = str(values["account-type"]);
-  if (accountType === "both") return "both";
-  if (accountType === "merchant" && (str(values[MERCHANT_FIND_BANK_KEY]) === "Yes" || bool(values[MERCHANT_FIND_BANK_KEY]))) {
-    return "both";
-  }
-  return "merchant";
+  return str(values["account-type"]) === "both" ? "both" : "merchant";
 }
 
 export function isCombinedBankMerchant(values: QuestionnaireValues): boolean {
   return resolveMerchantServiceScope(values) === "both";
 }
+
+/** Pages with merchant validation. Retired pages (3, 5, 10) return no errors. */
+export const MERCHANT_VALIDATED_STEPS: readonly number[] = [1, ...MERCHANT_FLOW_PAGES];
 
 function isPrivateLimitedCompany(entityType: string): boolean {
   return /private limited company/i.test(entityType);
@@ -192,22 +140,107 @@ function isAssociation(entityType: string): boolean {
   return /^association$/i.test(entityType.trim());
 }
 
-function websiteStatusOf(values: QuestionnaireValues): string {
-  return str(values["website-status"] || values["merchant-website-status"]);
-}
-
 function channelSelected(values: QuestionnaireValues, id: "online" | "pos"): boolean {
   return bool(values[channelKey(id)]) || bool(values[id]);
 }
 
-function settleRailKey(railId: string): string {
-  return `merchant-receive-rail:${railId}`;
+/* ─── MC01 Quick Check ──────────────────────────────────────────────────── */
+
+export function validateQuickCheck(values: QuestionnaireValues, pickers: CountryPickers): MerchantValidationResult | null {
+  const fields: Record<string, string> = {};
+  if (!str(values["company-name"])) fields["company-name"] = "Please enter the legal name (or review the website).";
+  if (!str(values.incorporation)) fields.incorporation = "Please select the incorporation country.";
+
+  const ids = merchantIndustryIds(values, pickers);
+  if (!ids.length) fields[MERCHANT_QC_PICKER.industries] = "Select at least one industry.";
+
+  const lic = licenceState(values, ids);
+  if (lic.asksRequirement && !MERCHANT_LICENCE_ANSWERS.some((a) => a.value === str(values.licence))) {
+    fields.licence = "Please indicate the relevant licence status.";
+  }
+  if ((lic.needsDetails || lic.mode === "required") && !str(values["licence-jurisdiction"]) && !lic.clarification) {
+    fields["licence-jurisdiction"] = "Please enter the licence jurisdiction.";
+  }
+
+  if (!channelSelected(values, "online") && !channelSelected(values, "pos")) {
+    fields[channelKey("online")] = "Select Online payments and/or In-person POS.";
+  }
+
+  const methods = parseMethodRows(values);
+  if (!methods.length) fields["merchant-methods"] = "Select the payment methods you need.";
+  const local = methods.find((m) => m.id === "local_a2a");
+  if (local) {
+    const codes = local.currencies.length
+      ? local.currencies
+      : (local.local ?? []).flatMap((l) => l.currencies);
+    const qcLocal = pickers[MERCHANT_QC_PICKER.localCurrencies] ?? [];
+    const all = [...new Set([...codes, ...qcLocal])];
+    if (!all.length) fields[MERCHANT_QC_PICKER.localCurrencies] = "Name the local currencies for local payments.";
+    else if (all.some((c) => !isKnownIsoCurrencyCode(c))) {
+      fields[MERCHANT_QC_PICKER.localCurrencies] = "Use real ISO currency codes (for example THB, BRL, MXN).";
+    }
+  }
+
+  if (!parseMarkets(values).filter((m) => str(m.name)).length) {
+    fields[marketsKey] = "Select at least one main customer market.";
+  }
+
+  const band = str(values[MERCHANT_QC_KEYS.volume]);
+  if (!MERCHANT_QC_VOLUME_BANDS.some((b) => b.id === band)) {
+    fields[MERCHANT_QC_KEYS.volume] = "Select the expected monthly processing volume (EUR equivalent).";
+  }
+  return result(fields);
 }
 
-function validateEntityStep(values: QuestionnaireValues): MerchantValidationResult | null {
+/* ─── MC02 contact and authority ────────────────────────────────────────── */
+
+export function validateContactStep(values: QuestionnaireValues): MerchantValidationResult | null {
+  const fields: Record<string, string> = {};
+  const K = MERCHANT_CONTACT_KEYS;
+  if (!str(values[K.name])) fields[K.name] = "Please enter the main contact name.";
+  if (!isValidEmail(str(values[K.email]))) fields[K.email] = "Please enter a valid contact email.";
+
+  const cap = normaliseCapacity(values[K.capacity], values[K.capacityOther]);
+  if (!cap.capacity || !(CONTACT_CAPACITIES as readonly string[]).includes(cap.capacity)) {
+    fields[K.capacity] = "Please select your capacity in relation to the entity.";
+  } else if (cap.capacity === "Other" && !meaningful(cap.other)) {
+    fields[K.capacityOther] = "Please describe your capacity.";
+  }
+
+  if (values[K.privacyAck] !== true) {
+    fields[K.privacyAck] = "Please acknowledge the Privacy Notice to continue.";
+  }
+
+  if (cap.capacity === "Director") {
+    if (values[K.declaration] !== true) {
+      fields[K.declaration] = "Please confirm your authority to act for the entity.";
+    }
+  } else if (cap.capacity) {
+    if (!str(values[K.signatoryName])) {
+      fields[K.signatoryName] = "Enter the name of the director/signatory who will sign the authorisation.";
+    }
+    if (!isValidEmail(str(values[K.signatoryEmail]))) {
+      fields[K.signatoryEmail] = "Enter the director/signatory's email address.";
+    }
+    if (str(values[K.authorityStatus]) !== "accepted") {
+      fields["merchant-authority"] =
+        "Authority must be accepted before the questionnaire is unlocked. Upload an authority document or send the limited authorisation for signing.";
+    }
+  }
+  return result(fields);
+}
+
+/* ─── MC01 Entity details (page 27) ─────────────────────────────────────── */
+
+export function validateEntityStep(values: QuestionnaireValues): MerchantValidationResult | null {
   const fields: Record<string, string> = {};
   if (!str(values["company-name"])) fields["company-name"] = "Please enter the registered entity name.";
-  if (!str(values.incorporation)) fields.incorporation = "Please select the incorporation jurisdiction.";
+  if (!str(values.incorporation)) fields.incorporation = "Please select the incorporation country.";
+
+  const date = str(values["incorporation-date"]);
+  if (!date) fields["incorporation-date"] = "Please enter the incorporation date.";
+  else if (!isPastDate(date)) fields["incorporation-date"] = "Enter a valid incorporation date in the past.";
+
   if (!str(values.registration) && !bool(values["registration-notissued"])) {
     fields.registration = "Please enter the registration identifier or mark the exception.";
   }
@@ -220,60 +253,51 @@ function validateEntityStep(values: QuestionnaireValues): MerchantValidationResu
     fields["entity-type"] = "Please select the legal entity type.";
   } else if (!isMerchantEntityTypeAllowed(entityType)) {
     fields["entity-type"] =
-      "This merchant route currently supports only private limited companies and associations. This draft uses a different legal structure and needs scope review — the recorded type has been preserved.";
+      "This merchant route currently supports only private limited companies and associations. This draft uses a different legal structure and needs scope review; the recorded type has been preserved.";
   }
-  // agent / referral intentionally not required (MC01).
   return result(fields);
 }
 
-function validateBusinessStep(values: QuestionnaireValues, pickers: CountryPickers): MerchantValidationResult | null {
+/* ─── MC03 Business activity ────────────────────────────────────────────── */
+
+export function validateBusinessStep(values: QuestionnaireValues, pickers: CountryPickers): MerchantValidationResult | null {
   const fields: Record<string, string> = {};
 
   const websiteStatus = websiteStatusOf(values);
-  const allowedStatus = MERCHANT_WEBSITE_STATUS.some((s) => s.value === websiteStatus);
-  if (!websiteStatus || !allowedStatus) {
+  if (!MERCHANT_WEBSITE_STATUS.some((s) => s.value === websiteStatus)) {
     fields["website-status"] = "Please indicate whether a company website is available.";
   } else if (websiteStatus === "available") {
-    const url = str(values.website);
-    if (!url || !/^https?:\/\/\S+\.\S+/i.test(url)) {
-      fields.website = "Please enter a valid website URL.";
-    }
-  } else {
-    const reason = str(values["website-reason"] || values["website-unavailable-reason"]);
-    if (!meaningful(reason)) {
-      fields["website-reason"] = "Please briefly explain why a website is under development or not applicable.";
-    }
+    if (!isValidUrl(str(values.website))) fields.website = "Please enter a valid website URL.";
+  } else if (!meaningful(str(values["website-reason"] || values["website-unavailable-reason"]))) {
+    fields["website-reason"] = "Please briefly explain why a website is under development or not applicable.";
   }
 
-  const industry = str(values.industry);
-  if (!industry) {
-    fields.industry = "Please select an industry category.";
-  } else if (/^other$/i.test(industry) && !meaningful(str(values["industry-other"] || values["industry-other-text"]))) {
-    fields["industry-other"] = "Please explain the Other industry category.";
+  const ids = merchantIndustryIds(values, pickers);
+  const unknownIndustry = (pickers[MERCHANT_QC_PICKER.industries] ?? []).some((id) => !industryById(id));
+  if (!ids.length) {
+    fields[MERCHANT_QC_PICKER.industries] = "Select at least one industry.";
+  } else if (unknownIndustry) {
+    fields[MERCHANT_QC_PICKER.industries] = "One selected industry is no longer in the catalogue. Please reselect.";
   }
 
-  const summaryConfirmed = values["website-summary-confirmed"] === true;
-  const websiteSummary = str(values["website-summary"]);
-  const activityOptional =
-    websiteStatus === "available" && summaryConfirmed && Boolean(websiteSummary);
-  if (!activityOptional && !meaningful(str(values.activity))) {
+  if (!isMeaningfulActivity(str(values.activity))) {
     fields.activity =
-      "Please describe the company's products/services, customers and operating model (blank, single-letter and filler answers are not accepted).";
+      "Please describe the business: products or services, customers and how revenue is earned (a single letter or filler text is not accepted).";
   }
 
-  const licence = str(values.licence);
-  const licenceOk = MERCHANT_LICENCE_ANSWERS.some((a) => a.value === licence);
-  if (!licence || !licenceOk) {
-    fields.licence = "Please indicate whether a licence or authorisation is required (Yes, No, or Not yet confirmed).";
-  } else if (licence === "Yes") {
+  const lic = licenceState(values, ids);
+  if (lic.asksRequirement && !MERCHANT_LICENCE_ANSWERS.some((a) => a.value === str(values.licence))) {
+    fields.licence = "Please indicate whether a licence or authorisation is required.";
+  }
+  if (lic.needsDetails) {
     if (!str(values["licence-name"])) fields["licence-name"] = "Please enter the licence or authorisation name.";
-    if (!str(values["licence-number"])) fields["licence-number"] = "Please enter the licence reference/number.";
-    if (!str(values["licence-authority"])) fields["licence-authority"] = "Please enter the issuing authority.";
-    if (!str(values["licence-jurisdiction"])) {
-      fields["licence-jurisdiction"] = "Please enter the licence jurisdiction.";
+    if (!str(values["licence-number"])) fields["licence-number"] = "Please enter the licence number or reference.";
+    if (!str(values["licence-authority"])) fields["licence-authority"] = "Please enter the regulator.";
+    if (!str(values["licence-jurisdiction"])) fields["licence-jurisdiction"] = "Please enter the licence jurisdiction.";
+    if (bool(values["licence-holder-different"]) && !str(values["licence-holder"])) {
+      fields["licence-holder"] = "Enter the legal name of the actual licence holder.";
     }
   }
-  // licence-applicability-reason is never required (MC03).
 
   const offices = str(values.offices || values["office-status"] || values["merchant-office-status"]);
   if (!MERCHANT_OFFICE_STATUS.some((o) => o.value === offices)) {
@@ -284,15 +308,14 @@ function validateBusinessStep(values: QuestionnaireValues, pickers: CountryPicke
       fields["operating-countries"] = "Please select other operating countries.";
     }
   }
-
-  if (!str(values.employees)) {
-    fields.employees = "Please enter the number of employees.";
-  }
+  if (!str(values.employees)) fields.employees = "Please enter the number of employees.";
 
   return result(fields);
 }
 
-function validatePaymentChannelsStep(
+/* ─── MC04 channels ─────────────────────────────────────────────────────── */
+
+export function validatePaymentChannelsStep(
   values: QuestionnaireValues,
   pickers: CountryPickers
 ): MerchantValidationResult | null {
@@ -302,24 +325,26 @@ function validatePaymentChannelsStep(
   if (!online && !pos) {
     fields[channelKey("online")] = "Select at least one payment channel: Online payments and/or In-person POS.";
   }
+  const ids = merchantIndustryIds(values, pickers);
 
   if (online) {
-    const checkoutStatus = str(values["checkout-status"] || values["merchant-checkout-status"]);
-    const checkoutUrl = str(values["checkout-url"] || values["payment-website"] || values["merchant-checkout-url"]);
-    const sameAsWebsite = bool(values["checkout-same-as-website"]);
-    if (!checkoutStatus && !checkoutUrl && !sameAsWebsite) {
-      fields["checkout-status"] =
-        "For online payments, provide a checkout status or the website/app where customers will pay.";
-    } else if (checkoutStatus === "available" || (!checkoutStatus && checkoutUrl)) {
-      const url = sameAsWebsite ? str(values.website) : checkoutUrl;
-      if (!sameAsWebsite && (!url || !/^https?:\/\/\S+\.\S+/i.test(url))) {
-        fields["checkout-url"] = "Please enter a valid checkout URL, or choose Same as company website.";
+    const status = normaliseCheckoutStatus(values);
+    if (!MERCHANT_CHECKOUT_STATUS.some((s) => s.value === status)) {
+      fields["checkout-status"] = "Please say whether checkout is live, under development or not yet decided.";
+    } else if (status === "live") {
+      if (bool(values["checkout-same-as-website"]) && !companyWebsiteUsable(values)) {
+        fields["checkout-same-as-website"] =
+          "The company website is not available, so it cannot be used for checkout. Enter the checkout website or app address.";
+      } else if (!checkoutSameAsWebsite(values) && !isValidUrl(effectiveCheckoutUrl(values))) {
+        fields["checkout-url"] = "Please enter a valid checkout URL, or use the company website for checkout.";
       }
     }
 
-    const platform = str(values.platform || values["merchant-platform"]);
-    if (platform && isPlatformOther(platform) && !meaningful(str(values[platformOtherKey()]))) {
-      fields[platformOtherKey()] = "Please specify the Other shop platform.";
+    if (isEcommerce(ids)) {
+      const platform = str(values.platform || values["merchant-platform"]);
+      if (platform && isPlatformOther(platform) && !meaningful(str(values[platformOtherKey()]))) {
+        fields[platformOtherKey()] = "Please specify the Other shop platform.";
+      }
     }
 
     const gateway = str(values.gateway || values["merchant-gateway"] || values["existing-gateway"]);
@@ -329,12 +354,10 @@ function validatePaymentChannelsStep(
   }
 
   if (pos) {
-    const storeDecided = str(values["store-countries-status"]) === "not_yet_decided" || bool(values["store-not-yet-decided"]);
+    const notDecided = str(values["store-countries-status"]) === "not_yet_decided" || bool(values["store-not-yet-decided"]);
     const storeCountries =
-      pickers["store-countries"] ??
-      (Array.isArray(values["store-countries"]) ? (values["store-countries"] as string[]) : []);
-    const storeText = str(values["store-countries"]);
-    if (!storeDecided && !storeCountries.length && storeText.toLowerCase() !== "not yet decided") {
+      pickers["store-countries"] ?? pickers["physical-store-countries"] ?? [];
+    if (!notDecided && !storeCountries.length) {
       fields["store-countries"] = "Select physical store countries, or mark Not yet decided.";
     }
   }
@@ -350,461 +373,449 @@ function validatePaymentChannelsStep(
       "Please briefly describe the marketplace/platform model and where sellers are based.";
   }
 
-  const oneOff = bool(values[payPatternKey("one_off")]) || bool(values["pay-one-off"]);
-  const recurring = bool(values[payPatternKey("recurring")]) || bool(values["pay-recurring"]);
-  if (!oneOff && !recurring) {
-    fields[payPatternKey("one_off")] = "Select at least one payment pattern: one-off and/or recurring.";
-  }
-
   const fulfilment = str(values.fulfilment || values["merchant-fulfilment"]);
   if (!MERCHANT_FULFILMENT.some((f) => f.value === fulfilment || f.label === fulfilment)) {
-    fields.fulfilment = "Please select the typical time from payment to delivery or service.";
+    fields.fulfilment = isCrmIndustry(ids)
+      ? "Please select the time from payment to account credit."
+      : "Please select the typical time from payment to delivery or service.";
   }
-
   return result(fields);
 }
 
-function regionContainsCountry(regionName: string, countryName: string): boolean {
-  const members = REGION_COUNTRIES[regionName];
-  if (!members?.length) return false;
-  const needle = countryName.toLowerCase();
-  return members.some((c) => c.toLowerCase() === needle);
-}
+/* ─── MC05 markets and payment methods ──────────────────────────────────── */
 
-function validateMarketOverlap(markets: MerchantMarketRow[], fields: Record<string, string>) {
-  const countries = markets.filter((m) => m.kind === "country" && str(m.name));
-  const regions = markets.filter((m) => m.kind === "region" && str(m.name));
-  for (const country of countries) {
-    for (const region of regions) {
-      if (regionContainsCountry(str(region.name), str(country.name))) {
-        fields[marketsKey] =
-          `Market overlap: ${country.name} is already covered by the regional estimate “${region.name}”. Remove the overlap or clarify remaining-region coverage.`;
-        return;
-      }
-    }
-  }
-}
 
-function validateMarketsStep(values: QuestionnaireValues): MerchantValidationResult | null {
-  const fields: Record<string, string> = {};
-  const markets = parseMarkets(values);
-  if (!markets.length) {
+export function validateMarketRows(rows: MerchantMarketRow[], fields: Record<string, string>) {
+  if (!rows.length) {
     fields[marketsKey] = "Add at least one customer market (country or region).";
-    return result(fields);
+    return;
   }
-
-  const allowed = new Set(getSelectableCountries("group1").map((c) => c.toLowerCase()));
-  const marketShares: number[] = [];
-
-  markets.forEach((market, mi) => {
-    const label = str(market.name) || `Market ${mi + 1}`;
-    if (!str(market.name)) {
-      fields[`${marketsKey}:${market.id || mi}:name`] = `Select a country or region for ${label}.`;
-    } else if (market.kind === "country" && !allowed.has(str(market.name).toLowerCase())) {
-      fields[`${marketsKey}:${market.id || mi}:name`] =
+  const countryNames = new Set(selectableMarketCountries().map((c) => c.toLowerCase()));
+  const seen = new Set<string>();
+  const shares: number[] = [];
+  rows.forEach((row, i) => {
+    const rid = row.id || String(i);
+    const name = str(row.name);
+    const label = name || `Market ${i + 1}`;
+    if (!name) {
+      fields[`${marketsKey}:${rid}:name`] = `Select a country or region for market ${i + 1}.`;
+    } else if (row.kind === "region") {
+      if (!marketRegionId(name)) fields[`${marketsKey}:${rid}:name`] = `${label} is not an agreed region.`;
+    } else if (!countryNames.has(name.toLowerCase())) {
+      fields[`${marketsKey}:${rid}:name`] =
         `${label} is excluded under the platform processing country policy and cannot be an active market.`;
     }
+    const key = `${row.kind}:${name.toLowerCase()}`;
+    if (name && seen.has(key)) fields[`${marketsKey}:${rid}:name`] = `${label} is listed more than once.`;
+    seen.add(key);
 
-    const share = num(market.sharePercent);
-    if (share === null) {
-      fields[`${marketsKey}:${market.id || mi}:share`] = `Enter the share of total monthly processing value for ${label}.`;
+    const raw = str(row.sharePercent);
+    const share = num(raw);
+    if (raw === "" || share === null || share < 0 || share > 100) {
+      fields[`${marketsKey}:${rid}:share`] = `Enter a share (%) for ${label}, or 0 to leave it out.`;
     } else {
-      marketShares.push(share);
-    }
-
-    const methods = market.methods ?? [];
-    if (!methods.length) {
-      fields[`${marketsKey}:${market.id || mi}:methods`] = `Add at least one payment method for ${label}.`;
-    } else {
-      const methodShares: number[] = [];
-      methods.forEach((method, ji) => {
-        const mShare = num(method.sharePercent);
-        if (mShare === null) {
-          fields[`${marketsKey}:${market.id || mi}:method:${ji}:share`] =
-            `Enter the method share within ${label}.`;
-        } else {
-          methodShares.push(mShare);
-        }
-        const currencies = method.currencies ?? [];
-        if (!currencies.length) {
-          fields[`${marketsKey}:${market.id || mi}:method:${ji}:currencies`] =
-            `Add at least one processing currency for a method in ${label}.`;
-        }
-        currencies.forEach((line, ci) => {
-          if (line.unknown === true) return;
-          const value = num(line.monthlyValue);
-          const count = num(line.monthlyCount);
-          if (value === null || !(value > 0)) {
-            fields[`${marketsKey}:${market.id || mi}:method:${ji}:curr:${ci}:value`] =
-              `Enter a positive monthly processing value for ${line.currency || "currency"} in ${label}, or mark Not yet known.`;
-          }
-          if (count === null || !isWholeNonNegative(count) || count <= 0) {
-            fields[`${marketsKey}:${market.id || mi}:method:${ji}:curr:${ci}:count`] =
-              `Enter a whole positive monthly transaction count for ${line.currency || "currency"} in ${label}, or mark Not yet known.`;
-          }
-        });
-      });
-      if (methodShares.length) {
-        const methodTotal = sharesReconcile(methodShares, 100, MERCHANT_SHARE_TOLERANCE);
-        if (!methodTotal.ok) {
-          fields[`${marketsKey}:${market.id || mi}:method-total`] =
-            `Payment-method shares within ${label} must total 100% (±${MERCHANT_SHARE_TOLERANCE}). Currently ${methodTotal.total}%.`;
-        }
-      }
+      shares.push(share);
     }
   });
 
-  if (marketShares.length) {
-    const marketTotal = sharesReconcile(marketShares, 100, MERCHANT_SHARE_TOLERANCE);
-    if (!marketTotal.ok) {
-      fields[`${marketsKey}:total`] =
-        `Market shares must total 100% (±${MERCHANT_SHARE_TOLERANCE}). Currently ${marketTotal.total}%.`;
+  // Region effective scope (separately listed countries and blocked countries removed internally).
+  for (const a of marketAllocations(rows)) {
+    if (a.kind === "region" && a.countries.length === 0) {
+      fields[`${marketsKey}:${a.id}:name`] =
+        `${a.name} has no remaining countries after separately listed or policy-excluded countries are removed. Remove it or adjust the countries.`;
+    }
+    if (a.kind === "country" && a.ref === null) {
+      // unrecognised code is tolerated (name list is policy-checked); no extra requirement
     }
   }
 
-  validateMarketOverlap(markets, fields);
-  // merchant-average-ticket / merchant-maximum-ticket are not required (MC11).
+  const positive = shares.filter((s) => s > 0);
+  if (!positive.length) {
+    fields[`${marketsKey}:total`] = "At least one market needs a positive share.";
+    return;
+  }
+  const total = sharesReconcile(positive, 100, MERCHANT_SHARE_TOLERANCE);
+  if (!total.ok) {
+    fields[`${marketsKey}:total`] = `Market shares must total 100%. Currently ${total.total}%.`;
+  }
+}
+
+export function validateMethodRows(
+  rows: MerchantMethodRow[],
+  values: QuestionnaireValues,
+  fields: Record<string, string>
+) {
+  if (!rows.length) {
+    fields["merchant-methods"] = "Add at least one payment method.";
+    return;
+  }
+  const shares: number[] = [];
+  for (const row of rows) {
+    const def = methodDef(row.id);
+    if (!def) continue;
+    const raw = str(row.sharePercent);
+    const share = num(raw);
+    if (raw === "" || share === null || share < 0 || share > 100) {
+      fields[`merchant-method:${row.id}:share`] = `Enter the share (%) for ${def.label}, or 0 to leave it out.`;
+      continue;
+    }
+    shares.push(share);
+    if (share <= 0) continue; // zero-share rows create no requirements
+
+    if (def.currencyMode === "fiat") {
+      const codes = row.currencies;
+      if (!codes.length) {
+        fields[`merchant-method:${row.id}:currencies`] = `Select the fiat currencies for ${def.label}.`;
+      } else if (codes.some((c) => !isKnownIsoCurrencyCode(c))) {
+        fields[`merchant-method:${row.id}:currencies`] =
+          `Use real ISO currency codes for ${def.label} (for example EUR, GBP, USD, THB).`;
+      }
+    }
+    if (def.currencyMode === "local") {
+      const local = row.local ?? [];
+      if (!local.length) {
+        fields[`merchant-method:${row.id}:local`] = "Add at least one local payment method with its currencies.";
+      }
+      local.forEach((l, i) => {
+        if (!meaningful(l.name)) fields[`merchant-method:${row.id}:local:${i}:name`] = "Name the local payment method.";
+        if (!l.currencies.length) {
+          fields[`merchant-method:${row.id}:local:${i}:currencies`] =
+            "Name the actual local currencies, for example THB, BRL or MXN.";
+        } else if (l.currencies.some((c) => !isKnownIsoCurrencyCode(c))) {
+          fields[`merchant-method:${row.id}:local:${i}:currencies`] =
+            "Use real ISO currency codes (for example THB, BRL, MXN).";
+        }
+      });
+    }
+    if (row.id === "cards") {
+      const unknown = bool(values["merchant-card-unknown"]);
+      if (!unknown) {
+        const vol = num(values[MERCHANT_CARD_VOLUME_EUR_KEY]);
+        const count = num(values[MERCHANT_CARD_COUNT_KEY]);
+        if (vol === null || !(vol > 0)) {
+          fields[MERCHANT_CARD_VOLUME_EUR_KEY] = "Enter the monthly card volume in EUR equivalent, or mark Not yet known.";
+        }
+        if (count === null || !Number.isInteger(count) || count <= 0) {
+          fields[MERCHANT_CARD_COUNT_KEY] = "Enter a whole monthly card transaction count, or mark Not yet known.";
+        }
+      }
+    }
+  }
+  const positive = shares.filter((s) => s > 0);
+  if (!positive.length) {
+    fields["merchant-methods:total"] = "At least one payment method needs a positive share.";
+    return;
+  }
+  const total = sharesReconcile(positive, 100, MERCHANT_SHARE_TOLERANCE);
+  if (!total.ok) {
+    fields["merchant-methods:total"] = `Payment-method shares must total 100%. Currently ${total.total}%.`;
+  }
+}
+
+export function validateMarketsStep(values: QuestionnaireValues): MerchantValidationResult | null {
+  const fields: Record<string, string> = {};
+  validateMarketRows(parseMarkets(values), fields);
+  validateMethodRows(parseMethodRows(values), values, fields);
   return result(fields);
 }
 
-function applicableHistoryMonths(values: QuestionnaireValues): string[] {
-  const all = lastSixCompletedMonths();
-  const completedRaw = num(values["merchant-history-months"] ?? values["history-months"] ?? values["completed-months"]);
-  if (completedRaw === null) return all;
-  const completed = Math.max(0, Math.min(6, Math.floor(completedRaw)));
-  if (completed === 0) return [];
-  return all.slice(0, completed);
-}
+/* ─── MC06 processing history ───────────────────────────────────────────── */
 
-function validateHistoryStep(values: QuestionnaireValues): MerchantValidationResult | null {
+export function validateHistoryStep(values: QuestionnaireValues): MerchantValidationResult | null {
   const fields: Record<string, string> = {};
-  const status = str(values["merchant-history-status"] || values.history);
+  const H = MERCHANT_HISTORY_KEYS;
+  const status = str(values[H.status] || values.history);
   if (!MERCHANT_HISTORY_STATUS.some((s) => s.value === status)) {
-    fields["merchant-history-status"] =
+    fields[H.status] =
       "Please indicate whether you currently accept cards, previously accepted cards, or have not started.";
     return result(fields);
   }
+  if (status === "never") return result(fields); // no historical requirements for a new merchant
 
-  if (status === "currently" || status === "previously") {
-    const months = num(values["merchant-history-months"] ?? values["history-months"] ?? values["completed-months"]);
-    if (months === null || months < 0 || !Number.isInteger(months)) {
-      fields["merchant-history-months"] = "Enter the number of completed processing months (0 is allowed for a new launch).";
+  const months = num(values[H.months] ?? values["history-months"] ?? values["completed-months"]);
+  if (months === null || months < 0 || !Number.isInteger(months)) {
+    fields[H.months] = "Enter the total number of completed processing months (0 is allowed).";
+    return result(fields);
+  }
+  if (status === "previously" && !isValidYearMonth(str(values[H.lastMonth]))) {
+    fields[H.lastMonth] = "Enter the last month in which card payments were processed (a completed month).";
+    return result(fields);
+  }
+
+  const markAll = bool(values[H.unavailableAll]);
+  for (const ym of applicableHistoryMonths(values)) {
+    if (markAll || bool(values[chargebackUnavailableKey(ym)])) continue; // explanation is optional
+    const count = num(values[chargebackCountKey(ym)]);
+    const ratio = num(values[chargebackRatioKey(ym)]);
+    if (count === null || !Number.isInteger(count) || count < 0) {
+      fields[chargebackCountKey(ym)] =
+        `Enter the chargeback count for ${formatChargebackMonthLabel(ym)}, or mark the figures unavailable.`;
+    }
+    if (ratio === null || ratio < 0) {
+      fields[chargebackRatioKey(ym)] =
+        `Enter the chargeback ratio (%) for ${formatChargebackMonthLabel(ym)}, or mark the figures unavailable.`;
+    }
+  }
+  const available = num(values[H.availableMonths]);
+  if (available !== null && (available < 0 || !Number.isInteger(available))) {
+    fields[H.availableMonths] = "Enter a whole number of months of history available.";
+  }
+  return result(fields);
+}
+
+/* ─── MC08 settlement ───────────────────────────────────────────────────── */
+
+export function validateSettlementStep(values: QuestionnaireValues, pickers: CountryPickers): MerchantValidationResult | null {
+  const fields: Record<string, string> = {};
+  const S = MERCHANT_SETTLEMENT_KEYS;
+
+  const own = str(values[MERCHANT_OWN_BANK_KEY]);
+  if (own !== "Yes" && own !== "No") {
+    fields[MERCHANT_OWN_BANK_KEY] = "Please answer whether the applicant already has a bank account in its own legal name.";
+  } else if (own === "No") {
+    fields[MERCHANT_OWN_BANK_KEY] = MERCHANT_OWN_BANK_BLOCK;
+  }
+
+  const type = str(values[S.type] || values["settlement-type"]);
+  if (!MERCHANT_SETTLEMENT_TYPE.some((t) => t.value === type)) {
+    fields[S.type] = "Please select settlement type: Bank transfer, Crypto settlement, or Both.";
+    return result(fields);
+  }
+
+  if (type === "both") {
+    const mode = str(values[S.bothMode]);
+    if (!MERCHANT_SETTLEMENT_BOTH_MODES.some((m) => m.value === mode)) {
+      fields[S.bothMode] = "Please say whether both settlement methods are required or either is acceptable.";
+    } else if (mode === "both_required" && str(values[S.splitRequested]) === "Yes") {
+      const pct = num(values[S.fiatPercent]);
+      if (pct === null || pct <= 0 || pct >= 100) {
+        fields[S.fiatPercent] = "Enter the fiat settlement percentage (above 0 and below 100).";
+      }
+    }
+  }
+
+  if (settlementIncludesFiat(type)) {
+    const currencies = activeSettlementCurrencies(values, pickers);
+    if (!currencies.length) {
+      fields["merchant-settle-currencies"] = "Select at least one fiat settlement currency.";
+    }
+    const bad = (pickers[SETTLE_OTHER_PICKER] ?? []).filter((c) => !isKnownIsoCurrencyCode(c));
+    if (bad.length) fields["merchant-settle-currencies"] = `Invalid ISO currency code: ${bad.join(", ")}.`;
+    for (const code of currencies) {
+      const rails = receivingRailOptions(code);
+      const hasRail = rails.some((r) => bool(values[receiveRailKey(r.id)])) || bool(values[receiveNotSureKey(code)]);
+      if (!hasRail) {
+        fields[`merchant-receive-rails:${code}`] = `Select what your ${code} account can receive, or mark Not sure.`;
+      }
+    }
+  }
+
+  if (settlementIncludesCrypto(type)) {
+    const pairs = activeCryptoPairs(values);
+    if (!pairs.length) {
+      fields["merchant-crypto-pairs"] = "Add at least one crypto settlement asset and network.";
     } else {
-      for (const ym of applicableHistoryMonths(values)) {
-        const unavailable = bool(values[chargebackUnavailableKey(ym)]);
-        const explanation = str(values[`merchant-cb-unavailable-reason:${ym}`] || values[`${chargebackUnavailableKey(ym)}-reason`]);
-        if (unavailable) {
-          if (!meaningful(explanation)) {
-            fields[`${chargebackUnavailableKey(ym)}-reason`] =
-              `Explain why chargeback figures are unavailable for ${formatChargebackMonthLabel(ym)}.`;
-          }
-          continue;
+      pairs.forEach((p, i) => {
+        if (!p.asset || !p.network) {
+          fields[`merchant-crypto-pair:${i}`] = "Choose both the asset and the network for each crypto settlement route.";
         }
-        const count = num(values[chargebackCountKey(ym)]);
-        const ratio = num(values[chargebackRatioKey(ym)]);
-        if (count === null || !isWholeNonNegative(count)) {
-          fields[chargebackCountKey(ym)] =
-            `Enter the number of chargebacks for ${formatChargebackMonthLabel(ym)}, or mark unavailable with an explanation.`;
-        }
-        if (ratio === null || ratio < 0) {
-          fields[chargebackRatioKey(ym)] =
-            `Enter the chargeback-to-sales ratio (%) for ${formatChargebackMonthLabel(ym)}, or mark unavailable with an explanation.`;
-        }
-      }
+      });
+    }
+    if (!["Yes", "No", "Not yet known"].includes(str(values[S.walletReady]))) {
+      fields[S.walletReady] = "Please say whether the applicant has its own wallet or custodial account ready.";
     }
   }
-  // Statement availability and current provider remain optional (MC12).
   return result(fields);
 }
 
-function validatePricingStep(_values: QuestionnaireValues): MerchantValidationResult | null {
-  // Target rate and future methods are optional (MC14).
-  return null;
+/* ─── MC09 / MC10 ownership, group, EU payment agent ────────────────────── */
+
+type CorporateShareholder = { id: string; legalName?: string; jurisdiction: string; shareholding: string };
+type Ubo = {
+  id: string;
+  fullName?: string;
+  dob?: string;
+  ownership: string;
+  holding?: string;
+  chain?: string;
+  nationalities?: string[];
+  residence?: string;
+};
+type GoverningRole = {
+  id: string;
+  role?: string;
+  fullName?: string;
+  dob?: string;
+  nationalities?: string[];
+  residence?: string;
+};
+
+export const UBO_COVERAGE_TARGET = 75;
+
+export function uboCoverage(ubos: Array<{ ownership?: string }>): number {
+  return ubos.reduce((s, u) => s + (num(u.ownership) ?? 0), 0);
 }
 
-function validateSettlementStep(values: QuestionnaireValues): MerchantValidationResult | null {
-  const fields: Record<string, string> = {};
-  const settlementType = str(values[settlementTypeKey()] || values["settlement-type"] || values.settlement);
-  if (!MERCHANT_SETTLEMENT_TYPE.some((t) => t.value === settlementType)) {
-    fields[settlementTypeKey()] = "Please select settlement type: Bank transfer, Crypto settlement, or Both.";
-  }
-
-  const ack =
-    values["merchant-settlement-own-name"] === true ||
-    values["settlement-own-name-ack"] === true ||
-    values["settlement-own-name"] === true;
-  if (!ack) {
-    fields["merchant-settlement-own-name"] =
-      "Please acknowledge that settlement must be paid to an account in the applicant entity’s own legal name.";
-  }
-
-  if (settlementType === "bank" || settlementType === "both") {
-    const receiving = str(values["merchant-receiving-account"] || values["receiving-account"]);
-    if (!MERCHANT_RECEIVING_ACCOUNT_ANSWERS.some((a) => a.value === receiving)) {
-      fields["merchant-receiving-account"] =
-        "Please indicate whether you have a receiving account in the entity’s own name (Yes, No, or Not yet confirmed).";
-    } else if (receiving === "Yes") {
-      const selectedCurrencies = MERCHANT_SETTLEMENT_CURRENCIES.filter(
-        (c) => bool(values[settlementCurrencyKey(c)]) || bool(values[`settle-curr:${c}`])
-      );
-      const currencies =
-        selectedCurrencies.length > 0
-          ? selectedCurrencies
-          : MERCHANT_SETTLEMENT_CURRENCIES.filter((c) => bool(values[`settle-${c}`]));
-      const active = currencies.length ? currencies : [...MERCHANT_SETTLEMENT_CURRENCIES];
-      // If no settlement currency toggles are present, still require at least one rail overall when Yes.
-      let anyRail = false;
-      for (const code of active) {
-        const rails = receivingRailsForCurrency(code);
-        const hasRail =
-          rails.some((r) => bool(values[settleRailKey(r.id)]) || bool(values[`merchant-rail:${r.id}`])) ||
-          bool(values[`merchant-receive-not-sure:${code}`]);
-        if (hasRail) anyRail = true;
-        if (currencies.length && !hasRail) {
-          fields[`merchant-receive-rails:${code}`] =
-            `Select at least one receiving rail for ${code}, or mark Not sure.`;
-        }
-      }
-      if (!currencies.length && !anyRail) {
-        const eurRails = receivingRailsForCurrency("EUR");
-        const gbpRails = receivingRailsForCurrency("GBP");
-        const usdRails = receivingRailsForCurrency("USD");
-        const named =
-          [...eurRails, ...gbpRails, ...usdRails].some((r) => bool(values[settleRailKey(r.id)])) ||
-          MERCHANT_SETTLEMENT_CURRENCIES.some((c) => bool(values[`merchant-receive-not-sure:${c}`]));
-        if (!named) {
-          fields["merchant-receive-rails"] =
-            "Select at least one receiving rail for each settlement currency you need, or mark Not sure.";
-        }
-      }
-    }
-  }
-  // Account-holder legal name, IBAN and bank country are not required (MC16).
-  // find-bank remains an optional toggle (MB02).
-  return result(fields);
-}
-
-function validateBankRequirementsStep(
-  values: QuestionnaireValues,
-  _pickers: CountryPickers
-): MerchantValidationResult | null {
-  if (!isCombinedBankMerchant(values)) return null;
-
-  const fields: Record<string, string> = {};
-  const selectedAccounts = MERCHANT_BANK_ACCOUNT_TYPES.filter((a) => bool(values[bankAcctKey(a.id)]));
-  if (!selectedAccounts.length) {
-    fields[bankAcctKey("operating")] =
-      "Select at least one account type: operating/commercial and/or dedicated client-funds.";
-  }
-  // client_funds is never auto-required (MC17 / MB03).
-
-  const selectedCurrencies = MERCHANT_BANK_CURRENCIES.filter((c) => bool(values[bankCurrKey(c)]));
-  if (!selectedCurrencies.length) {
-    fields[bankCurrKey("EUR")] = "Select at least one account currency (EUR, GBP or USD).";
-  } else {
-    for (const code of selectedCurrencies) {
-      const level = str(values[bankCurrLevelKey(code)]);
-      if (!MERCHANT_PRIORITY_LEVELS.some((l) => l.value === level)) {
-        fields[bankCurrLevelKey(code)] = `Choose Must-have or Good to have for ${code}.`;
-      }
-    }
-  }
-
-  for (const account of selectedAccounts) {
-    for (const code of selectedCurrencies) {
-      const inCount = str(values[bankInCountKey(account.id, code)]);
-      const inAmount = str(values[bankInAmountKey(account.id, code)]);
-      const outCount = str(values[bankOutCountKey(account.id, code)]);
-      const outAmount = str(values[bankOutAmountKey(account.id, code)]);
-      if (!inCount) {
-        fields[bankInCountKey(account.id, code)] =
-          `${account.label} ${code} incoming: select a monthly transaction count band (No activity / Not yet known allowed).`;
-      }
-      if (!inAmount) {
-        fields[bankInAmountKey(account.id, code)] =
-          `${account.label} ${code} incoming: select a monthly amount band (No activity / Not yet known allowed).`;
-      }
-      if (!outCount) {
-        fields[bankOutCountKey(account.id, code)] =
-          `${account.label} ${code} outgoing: select a monthly transaction count band (No activity / Not yet known allowed).`;
-      }
-      if (!outAmount) {
-        fields[bankOutAmountKey(account.id, code)] =
-          `${account.label} ${code} outgoing: select a monthly amount band (No activity / Not yet known allowed).`;
-      }
-    }
-  }
-
-  return result(fields);
-}
-
-function validateOwnershipStep(values: QuestionnaireValues, pickers: CountryPickers): MerchantValidationResult | null {
+export function validateOwnershipStep(values: QuestionnaireValues, pickers: CountryPickers): MerchantValidationResult | null {
   const fields: Record<string, string> = {};
   const entityType = str(values["entity-type"]);
   const association = isAssociation(entityType);
   const privateCo = isPrivateLimitedCompany(entityType) || (!association && isMerchantEntityTypeAllowed(entityType));
 
+  // Group information comes first on this page (MC09.1).
+  const group = str(values.group);
+  if (group !== "Yes" && group !== "No") fields.group = "Please indicate whether the entity is part of a group.";
+  if (group === "Yes") {
+    const same = str(values["group-same-institution"]);
+    if (same && same !== "Yes" && same !== "No") fields["group-same-institution"] = "Please answer Yes or No.";
+  }
+
+  const ids = merchantIndustryIds(values, pickers);
+  const agent = euAgentState(values, ids);
+  if (agent.applicable) {
+    const q = str(values[MERCHANT_EU_AGENT_KEYS.question]);
+    if (q !== "Yes" && q !== "No") {
+      fields[MERCHANT_EU_AGENT_KEYS.question] = "Please answer whether the applicant has an EU subsidiary that could act as payment agent.";
+    } else if (q === "Yes") {
+      if (!str(values[MERCHANT_EU_AGENT_KEYS.name])) {
+        fields[MERCHANT_EU_AGENT_KEYS.name] = "Enter the EU subsidiary's legal name.";
+      }
+      const country = str(values[MERCHANT_EU_AGENT_KEYS.country]);
+      if (!country) fields[MERCHANT_EU_AGENT_KEYS.country] = "Select the EU subsidiary's country.";
+      else if (!EU.some((c) => c.toLowerCase() === country.toLowerCase())) {
+        fields[MERCHANT_EU_AGENT_KEYS.country] = "The subsidiary country must be an EU member state.";
+      }
+    }
+  }
+
   if (privateCo && !association) {
     const corporate = str(values.corporate);
+    let corpTotal = 0;
     if (corporate !== "Yes" && corporate !== "No") {
       fields.corporate = "Please indicate whether any shareholders are legal entities.";
     }
     if (corporate === "Yes") {
-      const corps = parseJsonList<MerchantCorporateShareholder>(
-        values["merchant-corporate-shareholders"] || values["co-corporate-shareholders"]
-      );
+      const corps = parseJsonList<CorporateShareholder>(values[MERCHANT_UBO_KEYS.corporateShareholders] || values["co-corporate-shareholders"]);
       if (!corps.length) {
-        fields["merchant-corporate-shareholders"] = "Add at least one corporate shareholder jurisdiction and %, or answer No.";
+        fields[MERCHANT_UBO_KEYS.corporateShareholders] = "Add at least one legal-entity shareholder, or answer No.";
       }
-      let corpTotal = 0;
       for (const row of corps) {
-        if (!str(row.jurisdiction)) {
-          fields[`merchant-corp-${row.id}-jurisdiction`] =
-            "Enter incorporation jurisdiction for each corporate shareholder (names are not required).";
-        }
-        const pct = Number(row.shareholding);
-        if (!Number.isFinite(pct) || pct <= 0 || pct > 100) {
-          fields[`merchant-corp-${row.id}-pct`] = "Shareholding in the applicant company (%) must be a number up to 100.";
+        if (!meaningful(str(row.legalName))) fields[`merchant-corp-${row.id}-name`] = "Enter the shareholder's legal name.";
+        if (!str(row.jurisdiction)) fields[`merchant-corp-${row.id}-jurisdiction`] = "Select the shareholder's incorporation country.";
+        const pct = num(row.shareholding);
+        if (pct === null || pct <= 0 || pct > 100) {
+          fields[`merchant-corp-${row.id}-pct`] = "Shareholding in the applicant company (%) must be above 0 and up to 100.";
         } else {
           corpTotal += pct;
         }
       }
       if (corpTotal > 100) {
-        fields["merchant-corporate-shareholders"] = "Corporate shareholding percentages cannot exceed 100% in total.";
+        fields[MERCHANT_UBO_KEYS.corporateShareholders] = "Entity shareholdings cannot exceed 100% in total.";
       }
     }
 
-    const ubos = parseJsonList<MerchantUbo>(values["merchant-ubos"] || values["co-ubos"]);
-    if (!ubos.length) {
-      fields["merchant-ubos"] = "Add at least one natural-person beneficial owner (nationality, residence and %).";
-    }
-    let uboTotal = 0;
+    const ubos = parseJsonList<Ubo>(values[MERCHANT_UBO_KEYS.ubos] || values["co-ubos"]);
+    if (!ubos.length) fields[MERCHANT_UBO_KEYS.ubos] = "Add at least one natural-person beneficial owner.";
+    let directTotal = 0;
     for (const ubo of ubos) {
-      const pct = Number(ubo.ownership);
-      if (!Number.isFinite(pct) || pct <= 0 || pct > 100) {
-        fields[`merchant-ubo-${ubo.id}-pct`] =
-          "Beneficial ownership of the applicant company (%) must be a number up to 100.";
-      } else {
-        uboTotal += pct;
+      if (!meaningful(str(ubo.fullName))) fields[`merchant-ubo-${ubo.id}-name`] = "Enter the beneficial owner's full name.";
+      if (!isPastDate(str(ubo.dob))) fields[`merchant-ubo-${ubo.id}-dob`] = "Enter a valid date of birth.";
+      const pct = num(ubo.ownership);
+      if (pct === null || pct <= 0 || pct > 100) {
+        fields[`merchant-ubo-${ubo.id}-pct`] = "Effective beneficial ownership of the applicant (%) must be above 0 and up to 100.";
+      } else if (str(ubo.holding) !== "Indirectly") {
+        directTotal += pct;
       }
-      const nats =
-        ubo.nationalities?.length ??
-        pickers[`merchant-ubo-nat-${ubo.id}`]?.length ??
-        pickers[`co-ubo-nat-${ubo.id}`]?.length ??
-        0;
-      if (!nats) {
-        fields[`merchant-ubo-${ubo.id}-nat`] = "Select nationality or nationalities for each beneficial owner.";
+      if (str(ubo.holding) !== "Directly" && str(ubo.holding) !== "Indirectly") {
+        fields[`merchant-ubo-${ubo.id}-holding`] = "Choose Directly or Indirectly.";
       }
-      const residence =
-        str(ubo.residence) ||
-        str(values[`merchant-ubo-res-${ubo.id}`]) ||
-        str(values[`co-ubo-res-${ubo.id}`]);
-      if (!residence && !(pickers[`merchant-ubo-res-${ubo.id}`]?.length || pickers[`co-ubo-res-${ubo.id}`]?.length)) {
-        fields[`merchant-ubo-${ubo.id}-res`] = "Select country of residence for each beneficial owner.";
+      const nats = ubo.nationalities?.length ?? pickers[`merchant-ubo-nat-${ubo.id}`]?.length ?? 0;
+      if (!nats) fields[`merchant-ubo-${ubo.id}-nat`] = "Select nationality or nationalities.";
+      if (!str(ubo.residence) && !str(values[`merchant-ubo-res-${ubo.id}`])) {
+        fields[`merchant-ubo-${ubo.id}-res`] = "Select country of residence.";
       }
     }
-    if (uboTotal > 100) {
-      fields["merchant-ubos"] = "Beneficial ownership percentages cannot exceed 100% in total.";
+    const coverage = uboCoverage(ubos);
+    if (coverage > 100) fields[MERCHANT_UBO_KEYS.ubos] = "Beneficial ownership percentages cannot exceed 100% in total.";
+    // Direct natural-person holdings and entity shareholders sit on the same 100%: do not double count intermediaries.
+    if (directTotal + corpTotal > 100 + 1e-9) {
+      fields[MERCHANT_UBO_KEYS.ubos] = "Direct holdings and entity shareholdings cannot exceed 100% together.";
     }
-    if (uboTotal < UBO_COVERAGE_TARGET && !meaningful(str(values["ownership-clarification"]))) {
+    if (coverage < UBO_COVERAGE_TARGET && !meaningful(str(values["ownership-clarification"]))) {
       fields["ownership-clarification"] =
-        `Beneficial ownership coverage is below the ${UBO_COVERAGE_TARGET}% initial assessment target. Provide an unresolved-control note, or add further owners.`;
+        `Beneficial ownership coverage is below ${UBO_COVERAGE_TARGET}%. Describe the unconfirmed structure for SOPHIMA review, or add further owners.`;
     }
   }
 
   if (association) {
-    const roles = parseJsonList<MerchantGoverningRole>(values["merchant-governing-roles"]);
+    const roles = parseJsonList<GoverningRole>(values[MERCHANT_UBO_KEYS.roles]);
     if (!roles.length) {
-      fields["merchant-governing-roles"] =
-        "Add governing committee/board or senior managing roles with nationality and residence (no shareholder percentages).";
+      fields[MERCHANT_UBO_KEYS.roles] = "Add the natural persons with ultimate control and their roles.";
     }
     for (const role of roles) {
+      if (!meaningful(str(role.role))) fields[`merchant-role-${role.id}-role`] = "Enter the role.";
+      if (!meaningful(str(role.fullName))) fields[`merchant-role-${role.id}-name`] = "Enter the full name.";
+      if (!isPastDate(str(role.dob))) fields[`merchant-role-${role.id}-dob`] = "Enter a valid date of birth.";
       const nats = role.nationalities?.length ?? pickers[`merchant-role-nat-${role.id}`]?.length ?? 0;
-      if (!nats) {
-        fields[`merchant-role-${role.id}-nat`] = "Select nationality or nationalities for each governing role.";
-      }
-      const residence = str(role.residence) || str(values[`merchant-role-res-${role.id}`]);
-      if (!residence && !(pickers[`merchant-role-res-${role.id}`]?.length)) {
-        fields[`merchant-role-${role.id}-res`] = "Select country of residence for each governing role.";
+      if (!nats) fields[`merchant-role-${role.id}-nat`] = "Select nationality or nationalities.";
+      if (!str(role.residence) && !str(values[`merchant-role-res-${role.id}`])) {
+        fields[`merchant-role-${role.id}-res`] = "Select country of residence.";
       }
     }
   }
-
-  const group = str(values.group);
-  if (group !== "Yes" && group !== "No") {
-    fields.group = "Please indicate whether the entity is part of a group.";
-  }
-  // When group is No, inactive group fields are not required (MC19).
-
   return result(fields);
 }
 
-function validateContactStep(values: QuestionnaireValues): MerchantValidationResult | null {
-  const fields: Record<string, string> = {};
-  if (!str(values["contact-name"])) fields["contact-name"] = "Please enter the contact name.";
-  const email = str(values["contact-email"]);
-  if (!email || !/^\S+@\S+\.\S+$/.test(email)) {
-    fields["contact-email"] = "Please enter a valid contact email.";
-  }
-
-  const capacity = str(values["representative-role"] || values["contact-capacity"]);
-  if (!capacity || !(CONTACT_CAPACITIES as readonly string[]).includes(capacity)) {
-    fields["representative-role"] = "Please select your capacity in relation to the entity.";
-  } else if (
-    capacity === "Other" &&
-    !meaningful(str(values["representative-role-other"] || values["contact-capacity-other"]))
-  ) {
-    fields["representative-role-other"] = "Please describe your capacity.";
-  }
-
-  if (values["representative-authority"] !== true) {
-    fields["representative-authority"] = "Please confirm your authority to submit for the entity.";
-  }
-  // Phone is not mandatory (MC20).
-  return result(fields);
-}
+/* ─── dispatch ──────────────────────────────────────────────────────────── */
 
 export function validateMerchantFields(
   step: number,
   values: QuestionnaireValues,
   pickers: CountryPickers
 ): MerchantValidationResult | null {
-  if (step === 1) return validateEntityStep(values);
-  if (step === 2) return validateBusinessStep(values, pickers);
-  if (step === 3) return validateBankRequirementsStep(values, pickers);
-  if (step === 4) return validateOwnershipStep(values, pickers);
-  if (step === 5) return validateContactStep(values);
-  if (step === 7) return validatePaymentChannelsStep(values, pickers);
-  if (step === 8) return validateMarketsStep(values);
-  if (step === 9) return validateHistoryStep(values);
-  if (step === 10) return validatePricingStep(values);
-  if (step === 11) return validateSettlementStep(values);
-  return null;
+  switch (step) {
+    case 61:
+      return validateQuickCheck(values, pickers);
+    case 62:
+      return validateContactStep(values);
+    case 63:
+      return validateEntityStep(values);
+    case 2:
+      return validateBusinessStep(values, pickers);
+    case 7:
+      return validatePaymentChannelsStep(values, pickers);
+    case 8:
+      return validateMarketsStep(values);
+    case 9:
+      return validateHistoryStep(values);
+    case 11:
+      return validateSettlementStep(values, pickers);
+    case 4:
+      return validateOwnershipStep(values, pickers);
+    default:
+      // 1 (selector) is validated by the wizard; 3, 5 and 10 are retired (MC07).
+      return null;
+  }
 }
 
-export function validateMerchantStep(
-  step: number,
-  values: QuestionnaireValues,
-  pickers: CountryPickers
-): string | null {
+export function validateMerchantStep(step: number, values: QuestionnaireValues, pickers: CountryPickers): string | null {
   return validateMerchantFields(step, values, pickers)?.message ?? null;
 }
 
-/** Active bank account types for combined summaries (client_funds only when explicitly selected). */
-export function activeMerchantBankAccounts(values: QuestionnaireValues): Array<{ id: string; label: string }> {
-  if (!isCombinedBankMerchant(values)) return [];
-  return MERCHANT_BANK_ACCOUNT_TYPES.filter((a) => bool(values[bankAcctKey(a.id)])).map((a) => ({
-    id: a.id,
-    label: a.label,
-  }));
+/** Pages validated in the full questionnaire (Quick Check is advisory and re-uses the same answers). */
+const ACTIVE_FULL_PAGES = [62, 63, 2, 7, 8, 9, 11, 4] as const;
+
+/** MC11.3: every active page is re-validated before screening, including on the server. */
+export function validateMerchantAll(
+  values: QuestionnaireValues,
+  pickers: CountryPickers
+): { step: number; result: MerchantValidationResult } | null {
+  for (const step of ACTIVE_FULL_PAGES) {
+    const r = validateMerchantFields(step, values, pickers);
+    if (r) return { step, result: r };
+  }
+  return null;
 }
 
-export function activeMerchantBankCurrencies(values: QuestionnaireValues): string[] {
-  if (!isCombinedBankMerchant(values)) return [];
-  return MERCHANT_BANK_CURRENCIES.filter((c) => bool(values[bankCurrKey(c)]));
-}
-
-/** Exposed for UI overlap hints; mirrors the basic REGION_COUNTRIES map used in validation. */
-export function merchantRegionCountries(regionName: string): readonly string[] {
-  return REGION_COUNTRIES[regionName] ?? [];
-}
+/** Export for UI hints. */
+export { industryLabelsFor, isIncorporatedInEu, merchantCapacity, merchantNeedsAuthorityRoute, settlementSplit };

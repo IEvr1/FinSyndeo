@@ -1,26 +1,30 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { getSelectableCountries } from "@/lib/country-policy";
+import { useMemo } from "react";
+import { FieldError } from "@/components/questionnaire/private-banking/shared";
+import { REGION_CATALOGUE } from "@/lib/catalogues/regions";
 import { sharesReconcile } from "@/lib/matching/contract/merchant-math";
 import {
-  MERCHANT_METHOD_FAMILIES,
-  MERCHANT_PROCESSING_CURRENCIES,
-  MERCHANT_PROCESSING_CURRENCY_OTHER,
-  MERCHANT_REGIONS,
-  MERCHANT_REGIONS_NOTE,
+  MERCHANT_CARD_COUNT_KEY,
+  MERCHANT_CARD_VOLUME_EUR_KEY,
+  MERCHANT_METHOD_DEFS,
+  MERCHANT_METHODS_KEY,
   MERCHANT_SHARE_TOLERANCE,
-  deriveAverage,
   marketsKey,
-  namedMethodsForFamily,
+  methodDef,
   newMarketRowId,
   parseMarkets,
+  parseMethodRows,
   serializeMarkets,
-  type MerchantCurrencyLine,
+  serializeMethodRows,
+  type MerchantLocalMethodLine,
   type MerchantMarketRow,
-  type MerchantMethodLine,
+  type MerchantMethodId,
+  type MerchantMethodRow,
 } from "@/lib/questionnaire/merchant-config";
+import { bool, num, selectableMarketCountries, str } from "@/lib/questionnaire/merchant-helpers";
 import type { FieldValue, QuestionnaireValues } from "@/lib/questionnaire/types";
+import { IsoCurrencyPicker } from "./IsoCurrencyPicker";
 
 type Props = {
   values: QuestionnaireValues;
@@ -28,441 +32,307 @@ type Props = {
   fieldErrors?: Record<string, string>;
 };
 
-function FieldError({ id, errors }: { id: string; errors?: Record<string, string> }) {
-  const msg = errors?.[id];
-  if (!msg) return null;
-  return (
-    <p className="field-error" id={`${id}-error`} role="alert">
-      {msg}
-    </p>
-  );
+function totalOf(raw: string[]): { total: number; ok: boolean } {
+  const positives = raw.map((s) => num(s)).filter((n): n is number => n !== null && n > 0);
+  if (!positives.length) return { total: 0, ok: false };
+  const r = sharesReconcile(positives, 100, MERCHANT_SHARE_TOLERANCE);
+  return { total: r.total, ok: r.ok };
 }
 
-function emptyMethod(): MerchantMethodLine {
-  return { family: "", method: "", sharePercent: "", currencies: [] };
-}
-
-function emptyMarket(): MerchantMarketRow {
-  return {
-    id: newMarketRowId(),
-    kind: "country",
-    name: "",
-    sharePercent: "",
-    methods: [emptyMethod()],
-  };
-}
-
-function shareTotalClass(ok: boolean) {
-  return ok ? "hint" : "field-error";
-}
-
+/**
+ * MC05: two compact, independent sections. Customer markets (type, country/region, share) and business-wide payment
+ * methods (one row per method). Neither section asks about the other and there are no per-market methods and no
+ * per-currency volumes. Cards carry one EUR-equivalent monthly volume and one monthly count across all currencies.
+ */
 export function MarketSchedule({ values, onChange, fieldErrors }: Props) {
-  const countries = useMemo(() => getSelectableCountries("group1"), []);
+  const countries = useMemo(() => selectableMarketCountries(), []);
   const markets = parseMarkets(values);
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const methods = parseMethodRows(values);
 
-  function save(next: MerchantMarketRow[]) {
-    onChange(marketsKey, serializeMarkets(next));
+  const saveMarkets = (next: MerchantMarketRow[]) => onChange(marketsKey, serializeMarkets(next));
+  const saveMethods = (next: MerchantMethodRow[]) => onChange(MERCHANT_METHODS_KEY, serializeMethodRows(next));
+  const patchMarket = (id: string, patch: Partial<MerchantMarketRow>) =>
+    saveMarkets(markets.map((m) => (m.id === id ? { ...m, ...patch } : m)));
+  const patchMethod = (id: MerchantMethodId, patch: Partial<MerchantMethodRow>) =>
+    saveMethods(methods.map((m) => (m.id === id ? { ...m, ...patch } : m)));
+
+  const marketTotal = totalOf(markets.map((m) => m.sharePercent));
+  const methodTotal = totalOf(methods.map((m) => m.sharePercent));
+  const missingMethods = MERCHANT_METHOD_DEFS.filter((d) => !methods.some((m) => m.id === d.id));
+  const cardsActive = methods.some((m) => m.id === "cards" && (num(m.sharePercent) ?? 0) > 0);
+
+  function patchLocal(rowId: MerchantMethodId, lineId: string, patch: Partial<MerchantLocalMethodLine>) {
+    const row = methods.find((m) => m.id === rowId);
+    if (!row) return;
+    patchMethod(rowId, { local: (row.local ?? []).map((l) => (l.id === lineId ? { ...l, ...patch } : l)) });
   }
-
-  function updateMarket(id: string, patch: Partial<MerchantMarketRow>) {
-    save(markets.map((m) => (m.id === id ? { ...m, ...patch } : m)));
-  }
-
-  function updateMethod(marketId: string, idx: number, patch: Partial<MerchantMethodLine>) {
-    save(
-      markets.map((m) => {
-        if (m.id !== marketId) return m;
-        const methods = m.methods.map((meth, i) => (i === idx ? { ...meth, ...patch } : meth));
-        return { ...m, methods };
-      })
-    );
-  }
-
-  function updateCurrency(
-    marketId: string,
-    methodIdx: number,
-    currIdx: number,
-    patch: Partial<MerchantCurrencyLine>
-  ) {
-    save(
-      markets.map((m) => {
-        if (m.id !== marketId) return m;
-        const methods = m.methods.map((meth, i) => {
-          if (i !== methodIdx) return meth;
-          const currencies = meth.currencies.map((c, ci) => (ci === currIdx ? { ...c, ...patch } : c));
-          return { ...meth, currencies };
-        });
-        return { ...m, methods };
-      })
-    );
-  }
-
-  const marketShares = markets.map((m) => Number(m.sharePercent)).filter((n) => Number.isFinite(n));
-  const marketTotal = sharesReconcile(marketShares, 100, MERCHANT_SHARE_TOLERANCE);
 
   return (
     <>
-      <p className="lead">Customer markets and processing volumes</p>
-      <p className="hint mb-3">{MERCHANT_REGIONS_NOTE}</p>
+      <p className="lead">Customer markets and payment methods</p>
 
-      <div className="mb-3" data-field={marketsKey}>
-        <p className={shareTotalClass(marketTotal.ok || !markets.length)}>
-          Market share total: {marketShares.length ? `${marketTotal.total}%` : "—"} (must be 100%)
+      {/* ── Customer markets ───────────────────────────────────────────── */}
+      <section className="panel" data-field={marketsKey}>
+        <h2 className="mt-0">Customer markets</h2>
+        <p className="hint mb-3">
+          Where your customers are, as a share (%) of total monthly processing. Shares of the listed markets total 100%.
+          Separately listed countries are excluded from their region automatically.
+        </p>
+        <div className="hidden md:grid grid-cols-12 gap-3 field-label" aria-hidden="true">
+          <span className="col-span-3">Type</span>
+          <span className="col-span-5">Country / region</span>
+          <span className="col-span-2">Share (%)</span>
+          <span className="col-span-2" />
+        </div>
+        {markets.map((m, i) => (
+          <div key={m.id} className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end mb-2" data-field={`${marketsKey}:${m.id}:name`}>
+            <label className="field md:col-span-3 mb-0">
+              <span className="md:sr-only">Type</span>
+              <select
+                value={m.kind}
+                onChange={(e) => patchMarket(m.id, { kind: e.target.value as "country" | "region", name: "" })}
+              >
+                <option value="country">Country</option>
+                <option value="region">Region</option>
+              </select>
+            </label>
+            <label className="field md:col-span-5 mb-0">
+              <span className="md:sr-only">Country / region</span>
+              <select value={m.name} onChange={(e) => patchMarket(m.id, { name: e.target.value })}>
+                <option value="">Select…</option>
+                {(m.kind === "region" ? REGION_CATALOGUE.map((r) => r.label) : countries).map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field md:col-span-2 mb-0" data-field={`${marketsKey}:${m.id}:share`}>
+              <span className="md:sr-only">Share (%)</span>
+              <input
+                type="number"
+                min={0}
+                max={100}
+                step={0.01}
+                inputMode="decimal"
+                value={m.sharePercent}
+                onChange={(e) => patchMarket(m.id, { sharePercent: e.target.value })}
+                aria-label={`Share (%) for market ${i + 1}`}
+              />
+            </label>
+            <button
+              type="button"
+              className="mini md:col-span-2"
+              onClick={() => saveMarkets(markets.filter((x) => x.id !== m.id))}
+            >
+              Remove
+            </button>
+            <div className="md:col-span-12">
+              <FieldError id={`${marketsKey}:${m.id}:name`} errors={fieldErrors} />
+              <FieldError id={`${marketsKey}:${m.id}:share`} errors={fieldErrors} />
+            </div>
+          </div>
+        ))}
+        <button
+          type="button"
+          className="btn mt-2"
+          onClick={() => saveMarkets([...markets, { id: newMarketRowId(), kind: "country", name: "", sharePercent: "" }])}
+        >
+          Add country / region
+        </button>
+        <p className={marketTotal.ok || !markets.length ? "hint mt-2" : "field-error mt-2"}>
+          Market total: {marketTotal.total}% (must be 100%)
         </p>
         <FieldError id={marketsKey} errors={fieldErrors} />
         <FieldError id={`${marketsKey}:total`} errors={fieldErrors} />
-      </div>
+      </section>
 
-      {markets.map((market, mi) => {
-        const open = expanded[market.id] !== false;
-        const methodShares = (market.methods ?? [])
-          .map((m) => Number(m.sharePercent))
-          .filter((n) => Number.isFinite(n));
-        const methodTotal = sharesReconcile(methodShares, 100, MERCHANT_SHARE_TOLERANCE);
-        const label = market.name || `Market ${mi + 1}`;
-
-        return (
-          <div key={market.id} className="panel mb-4 market-card" data-field={`${marketsKey}:${market.id}:name`}>
-            <div className="flex justify-between items-center gap-3 mb-2">
-              <button
-                type="button"
-                className="mini"
-                onClick={() => setExpanded((e) => ({ ...e, [market.id]: !open }))}
-                aria-expanded={open}
-              >
-                {open ? "Collapse" : "Expand"} · {label}
-              </button>
-              <button
-                type="button"
-                className="mini"
-                onClick={() => save(markets.filter((m) => m.id !== market.id))}
-              >
-                Remove
-              </button>
-            </div>
-
-            {open && (
-              <div className="market-body">
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  <label className="field">
-                    <span>Kind</span>
-                    <select
-                      value={market.kind}
-                      onChange={(e) =>
-                        updateMarket(market.id, {
-                          kind: e.target.value as "country" | "region",
-                          name: "",
-                        })
-                      }
-                    >
-                      <option value="country">Country</option>
-                      <option value="region">Region</option>
-                    </select>
-                  </label>
-                  <label className="field">
-                    <span>{market.kind === "region" ? "Region" : "Country"}</span>
-                    {market.kind === "region" ? (
-                      <select
-                        value={market.name}
-                        onChange={(e) => updateMarket(market.id, { name: e.target.value })}
-                      >
-                        <option value="">Select…</option>
-                        {MERCHANT_REGIONS.map((r) => (
-                          <option key={r} value={r}>
-                            {r}
-                          </option>
-                        ))}
-                      </select>
-                    ) : (
-                      <select
-                        value={market.name}
-                        onChange={(e) => updateMarket(market.id, { name: e.target.value })}
-                      >
-                        <option value="">Select…</option>
-                        {countries.map((c) => (
-                          <option key={c} value={c}>
-                            {c}
-                          </option>
-                        ))}
-                      </select>
-                    )}
-                  </label>
-                  <label className="field" data-field={`${marketsKey}:${market.id}:share`}>
-                    <span>Share of total monthly processing value (%)</span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={100}
-                      step={0.01}
-                      value={market.sharePercent}
-                      onChange={(e) => updateMarket(market.id, { sharePercent: e.target.value })}
-                    />
-                  </label>
+      {/* ── Payment methods ────────────────────────────────────────────── */}
+      <section className="panel mt-4" data-field="merchant-methods">
+        <h2 className="mt-0">Payment methods</h2>
+        <p className="hint mb-3">
+          One row per method for the whole business, as a share (%) of total monthly processing. Method shares total 100%
+          independently of the markets above.
+        </p>
+        {methods.map((row) => {
+          const def = methodDef(row.id);
+          if (!def) return null;
+          const active = (num(row.sharePercent) ?? 0) > 0;
+          return (
+            <div key={row.id} className="panel nested-panel mb-3" data-field={`merchant-method:${row.id}:share`}>
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                <div className="md:col-span-6">
+                  <p className="field-label mb-0">{def.label}</p>
+                  {def.helper && <small className="hint">{def.helper}</small>}
                 </div>
-                <FieldError id={`${marketsKey}:${market.id}:name`} errors={fieldErrors} />
-                <FieldError id={`${marketsKey}:${market.id}:share`} errors={fieldErrors} />
-
-                <p className={shareTotalClass(methodTotal.ok || !methodShares.length)}>
-                  Payment-method share total within this market:{" "}
-                  {methodShares.length ? `${methodTotal.total}%` : "—"} (must be 100%)
-                </p>
-                <FieldError id={`${marketsKey}:${market.id}:method-total`} errors={fieldErrors} />
-                <FieldError id={`${marketsKey}:${market.id}:methods`} errors={fieldErrors} />
-
-                {(market.methods ?? []).map((method, ji) => (
-                  <div key={ji} className="panel nested-panel mb-3">
-                    <div className="flex justify-between items-center gap-3 mb-2">
-                      <h3 className="mt-0 mb-0">Method {ji + 1}</h3>
-                      <button
-                        type="button"
-                        className="mini"
-                        onClick={() =>
-                          updateMarket(market.id, {
-                            methods: market.methods.filter((_, i) => i !== ji),
-                          })
-                        }
-                      >
-                        Remove method
-                      </button>
-                    </div>
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                      <label className="field">
-                        <span>Family</span>
-                        <select
-                          value={method.family}
-                          onChange={(e) =>
-                            updateMethod(market.id, ji, {
-                              family: e.target.value,
-                              method: "",
-                            })
-                          }
-                        >
-                          <option value="">Select…</option>
-                          {MERCHANT_METHOD_FAMILIES.map((f) => (
-                            <option key={f.id} value={f.id}>
-                              {f.label}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                      <label className="field">
-                        <span>Method</span>
-                        <select
-                          value={method.method}
-                          onChange={(e) => updateMethod(market.id, ji, { method: e.target.value })}
-                          disabled={!method.family}
-                        >
-                          <option value="">Select…</option>
-                          {namedMethodsForFamily(method.family).map((nm) => (
-                            <option key={nm.id} value={nm.id}>
-                              {nm.label}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                      <label className="field" data-field={`${marketsKey}:${market.id}:method:${ji}:share`}>
-                        <span>Share within market (%)</span>
-                        <input
-                          type="number"
-                          min={0}
-                          max={100}
-                          step={0.01}
-                          value={method.sharePercent}
-                          onChange={(e) =>
-                            updateMethod(market.id, ji, { sharePercent: e.target.value })
-                          }
-                        />
-                      </label>
-                    </div>
-                    <FieldError
-                      id={`${marketsKey}:${market.id}:method:${ji}:share`}
-                      errors={fieldErrors}
-                    />
-                    <FieldError
-                      id={`${marketsKey}:${market.id}:method:${ji}:currencies`}
-                      errors={fieldErrors}
-                    />
-
-                    <p className="field-label mt-3">Processing currencies</p>
-                    {(method.currencies ?? []).map((line, ci) => {
-                      const avg = line.unknown
-                        ? null
-                        : deriveAverage(line.monthlyValue, line.monthlyCount);
-                      return (
-                        <div key={ci} className="panel nested-panel mb-2">
-                          <div className="flex justify-between items-center gap-2 mb-2">
-                            <label className="field mb-0" style={{ flex: 1 }}>
-                              <span>Currency</span>
-                              <select
-                                value={
-                                  MERCHANT_PROCESSING_CURRENCIES.includes(
-                                    line.currency as (typeof MERCHANT_PROCESSING_CURRENCIES)[number]
-                                  )
-                                    ? line.currency
-                                    : line.currency
-                                      ? "Other"
-                                      : ""
-                                }
-                                onChange={(e) => {
-                                  const v = e.target.value;
-                                  updateCurrency(market.id, ji, ci, {
-                                    currency: v === "Other" ? "" : v,
-                                  });
-                                }}
-                              >
-                                <option value="">Select…</option>
-                                {MERCHANT_PROCESSING_CURRENCIES.map((c) => (
-                                  <option key={c} value={c}>
-                                    {c}
-                                  </option>
-                                ))}
-                                <option value="Other">{MERCHANT_PROCESSING_CURRENCY_OTHER.label}</option>
-                              </select>
-                            </label>
-                            <button
-                              type="button"
-                              className="mini"
-                              onClick={() =>
-                                updateMethod(market.id, ji, {
-                                  currencies: method.currencies.filter((_, i) => i !== ci),
-                                })
-                              }
-                            >
-                              Remove
-                            </button>
-                          </div>
-                          {(line.currency === "" ||
-                            (!MERCHANT_PROCESSING_CURRENCIES.includes(
-                              line.currency as (typeof MERCHANT_PROCESSING_CURRENCIES)[number]
-                            ) &&
-                              line.currency)) && (
-                            <label className="field">
-                              <span>ISO currency code</span>
-                              <input
-                                value={
-                                  MERCHANT_PROCESSING_CURRENCIES.includes(
-                                    line.currency as (typeof MERCHANT_PROCESSING_CURRENCIES)[number]
-                                  )
-                                    ? ""
-                                    : line.currency
-                                }
-                                onChange={(e) =>
-                                  updateCurrency(market.id, ji, ci, {
-                                    currency: e.target.value.toUpperCase(),
-                                  })
-                                }
-                                placeholder="e.g. CHF"
-                              />
-                              <small className="hint">{MERCHANT_PROCESSING_CURRENCY_OTHER.helper}</small>
-                            </label>
-                          )}
-
-                          <label className="checkline">
-                            <input
-                              type="checkbox"
-                              checked={line.unknown === true}
-                              onChange={(e) =>
-                                updateCurrency(market.id, ji, ci, {
-                                  unknown: e.target.checked,
-                                  monthlyValue: e.target.checked ? "" : line.monthlyValue,
-                                  monthlyCount: e.target.checked ? "" : line.monthlyCount,
-                                })
-                              }
-                            />
-                            <span>Not yet known</span>
-                          </label>
-
-                          {!line.unknown && (
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                              <label
-                                className="field"
-                                data-field={`${marketsKey}:${market.id}:method:${ji}:curr:${ci}:value`}
-                              >
-                                <span>Monthly processing value</span>
-                                <input
-                                  type="number"
-                                  min={0}
-                                  step="0.01"
-                                  value={line.monthlyValue ?? ""}
-                                  onChange={(e) =>
-                                    updateCurrency(market.id, ji, ci, {
-                                      monthlyValue: e.target.value,
-                                    })
-                                  }
-                                />
-                              </label>
-                              <label
-                                className="field"
-                                data-field={`${marketsKey}:${market.id}:method:${ji}:curr:${ci}:count`}
-                              >
-                                <span>Monthly transaction count</span>
-                                <input
-                                  type="number"
-                                  min={0}
-                                  step={1}
-                                  value={line.monthlyCount ?? ""}
-                                  onChange={(e) =>
-                                    updateCurrency(market.id, ji, ci, {
-                                      monthlyCount: e.target.value,
-                                    })
-                                  }
-                                />
-                              </label>
-                            </div>
-                          )}
-                          {avg !== null && (
-                            <p className="hint">
-                              Average (estimate):{" "}
-                              {avg.toLocaleString(undefined, { maximumFractionDigits: 2 })}
-                            </p>
-                          )}
-                          <FieldError
-                            id={`${marketsKey}:${market.id}:method:${ji}:curr:${ci}:value`}
-                            errors={fieldErrors}
-                          />
-                          <FieldError
-                            id={`${marketsKey}:${market.id}:method:${ji}:curr:${ci}:count`}
-                            errors={fieldErrors}
-                          />
-                        </div>
-                      );
-                    })}
-                    <button
-                      type="button"
-                      className="btn mini"
-                      onClick={() =>
-                        updateMethod(market.id, ji, {
-                          currencies: [
-                            ...method.currencies,
-                            { currency: "", monthlyValue: "", monthlyCount: "", unknown: false },
-                          ],
-                        })
-                      }
-                    >
-                      Add currency
-                    </button>
-                  </div>
-                ))}
-
+                <label className="field md:col-span-3 mb-0">
+                  <span className="md:sr-only">Share (%)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    step={0.01}
+                    inputMode="decimal"
+                    value={row.sharePercent}
+                    onChange={(e) => patchMethod(row.id, { sharePercent: e.target.value })}
+                    aria-label={`Share (%) for ${def.label}`}
+                    placeholder="Share (%)"
+                  />
+                </label>
                 <button
                   type="button"
-                  className="btn"
-                  onClick={() =>
-                    updateMarket(market.id, { methods: [...(market.methods ?? []), emptyMethod()] })
-                  }
+                  className="mini md:col-span-3"
+                  onClick={() => saveMethods(methods.filter((m) => m.id !== row.id))}
                 >
-                  Add payment method
+                  Remove
                 </button>
               </div>
-            )}
-          </div>
-        );
-      })}
+              <FieldError id={`merchant-method:${row.id}:share`} errors={fieldErrors} />
 
-      <button type="button" className="btn" onClick={() => save([...markets, emptyMarket()])}>
-        Add country / region
-      </button>
+              {active && def.currencyMode === "fiat" && (
+                <div data-field={`merchant-method:${row.id}:currencies`}>
+                  <IsoCurrencyPicker
+                    id={`merchant-method-${row.id}-currencies`}
+                    label="Fiat currencies"
+                    value={row.currencies}
+                    onChange={(next) => patchMethod(row.id, { currencies: next })}
+                    error={fieldErrors?.[`merchant-method:${row.id}:currencies`]}
+                  />
+                </div>
+              )}
+
+              {active && def.currencyMode === "local" && (
+                <div data-field={`merchant-method:${row.id}:local`}>
+                  {(row.local ?? []).map((l, i) => (
+                    <div key={l.id} className="panel nested-panel mb-2">
+                      <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                        <label className="field md:col-span-8 mb-0" data-field={`merchant-method:${row.id}:local:${i}:name`}>
+                          <span>Local payment method</span>
+                          <input
+                            value={l.name}
+                            placeholder="e.g. PIX, PromptPay, SPEI"
+                            onChange={(e) => patchLocal(row.id, l.id, { name: e.target.value })}
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          className="mini md:col-span-4"
+                          onClick={() => patchMethod(row.id, { local: (row.local ?? []).filter((x) => x.id !== l.id) })}
+                        >
+                          Remove
+                        </button>
+                      </div>
+                      <FieldError id={`merchant-method:${row.id}:local:${i}:name`} errors={fieldErrors} />
+                      <div data-field={`merchant-method:${row.id}:local:${i}:currencies`}>
+                        <IsoCurrencyPicker
+                          id={`merchant-local-${l.id}-currencies`}
+                          label="Local currencies"
+                          hideProminent
+                          hint="Name the actual currencies, for example THB, BRL or MXN."
+                          value={l.currencies}
+                          onChange={(next) => patchLocal(row.id, l.id, { currencies: next })}
+                          error={fieldErrors?.[`merchant-method:${row.id}:local:${i}:currencies`]}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() =>
+                      patchMethod(row.id, {
+                        local: [
+                          ...(row.local ?? []),
+                          // Currencies chosen in Quick Check carry forward; nothing is invented.
+                          { id: newMarketRowId(), name: "", currencies: (row.local ?? []).length ? [] : row.currencies },
+                        ],
+                      })
+                    }
+                  >
+                    Add local payment method
+                  </button>
+                  <FieldError id={`merchant-method:${row.id}:local`} errors={fieldErrors} />
+                </div>
+              )}
+            </div>
+          );
+        })}
+
+        {missingMethods.length > 0 && (
+          <label className="field">
+            <span>Add a payment method</span>
+            <select
+              value=""
+              onChange={(e) => {
+                const id = e.target.value as MerchantMethodId;
+                if (id) saveMethods([...methods, { id, sharePercent: "", currencies: [] }]);
+              }}
+            >
+              <option value="">Select…</option>
+              {missingMethods.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+
+        <p className={methodTotal.ok || !methods.length ? "hint mt-2" : "field-error mt-2"}>
+          Payment-method total: {methodTotal.total}% (must be 100%)
+        </p>
+        <FieldError id="merchant-methods" errors={fieldErrors} />
+        <FieldError id="merchant-methods:total" errors={fieldErrors} />
+
+        {cardsActive && (
+          <div className="panel nested-panel mt-3" data-field={MERCHANT_CARD_VOLUME_EUR_KEY}>
+            <h3 className="mt-0">Cards: monthly volume and count</h3>
+            <p className="hint">One figure each, across all card currencies. Not filled from your Quick Check estimate.</p>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <label className="field" data-field={MERCHANT_CARD_VOLUME_EUR_KEY}>
+                <span>Monthly card volume (EUR equivalent)</span>
+                <input
+                  type="number"
+                  min={0}
+                  step={1}
+                  inputMode="numeric"
+                  disabled={bool(values["merchant-card-unknown"])}
+                  value={str(values[MERCHANT_CARD_VOLUME_EUR_KEY])}
+                  onChange={(e) => onChange(MERCHANT_CARD_VOLUME_EUR_KEY, e.target.value)}
+                />
+                <FieldError id={MERCHANT_CARD_VOLUME_EUR_KEY} errors={fieldErrors} />
+              </label>
+              <label className="field" data-field={MERCHANT_CARD_COUNT_KEY}>
+                <span>Monthly card transaction count</span>
+                <input
+                  type="number"
+                  min={0}
+                  step={1}
+                  inputMode="numeric"
+                  disabled={bool(values["merchant-card-unknown"])}
+                  value={str(values[MERCHANT_CARD_COUNT_KEY])}
+                  onChange={(e) => onChange(MERCHANT_CARD_COUNT_KEY, e.target.value)}
+                />
+                <FieldError id={MERCHANT_CARD_COUNT_KEY} errors={fieldErrors} />
+              </label>
+            </div>
+            <label className="checkline">
+              <input
+                type="checkbox"
+                checked={bool(values["merchant-card-unknown"])}
+                onChange={(e) => {
+                  onChange("merchant-card-unknown", e.target.checked);
+                  if (e.target.checked) {
+                    onChange(MERCHANT_CARD_VOLUME_EUR_KEY, "");
+                    onChange(MERCHANT_CARD_COUNT_KEY, "");
+                  }
+                }}
+              />
+              <span>Not yet known</span>
+            </label>
+          </div>
+        )}
+      </section>
     </>
   );
 }

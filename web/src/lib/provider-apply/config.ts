@@ -1,4 +1,5 @@
 import countries from "@/data/countries.json";
+import { industryLabels } from "@/lib/catalogues/industries";
 
 export const PROVIDER_COUNTRIES = countries;
 
@@ -32,11 +33,14 @@ export const EU = [
   "Sweden",
 ];
 
+/**
+ * PR04: Accepted, Case by case, Prohibited or Not confirmed. The stored codes stay yes / review / no / unknown for the
+ * matching engine; the legacy "edd" code is read as Case by case (see `decisionFromStatus` in pr-config).
+ */
 export const STATUS_OPTIONS: Array<[string, string]> = [
   ["unknown", "Not confirmed"],
   ["yes", "Accepted"],
-  ["review", "Restricted / conditional"],
-  ["edd", "Restricted / conditional (enhanced due diligence)"],
+  ["review", "Case by case"],
   ["no", "Prohibited"],
 ];
 
@@ -66,17 +70,23 @@ export const AGREEMENT_STATUS_OPTIONS = [
   "Not yet arranged",
 ] as const;
 
+/** PR03: seven families. Crypto & Digital Asset Services (PR09) and Operational software & infrastructure (PR10) sit in
+ *  the same selector as the five original families. */
 export const FAMILIES: Record<string, string> = {
   bank: "Business bank accounts",
   merchant: "Merchant accounts",
   private: "Private banking",
   finance: "Financing",
   correspondent: "Correspondent / payment accounts",
+  crypto: "Crypto & Digital Asset Services",
+  tools: "Operational software & infrastructure",
 };
 
-export const FAMILY_ORDER = ["bank", "merchant", "private", "finance", "correspondent"] as const;
+export const FAMILY_ORDER = ["bank", "merchant", "private", "finance", "correspondent", "crypto", "tools"] as const;
 
+/** PR01: shared institution catalogue. PSP appears once; standalone Fund Manager / AIFM is not an institution type. */
 export const INSTITUTION_TYPES = [
+  "Acquiring bank",
   "Commercial bank",
   "Private bank",
   "Commercial & private bank",
@@ -85,9 +95,10 @@ export const INSTITUTION_TYPES = [
   "Payment service provider (PSP)",
   "Money services business (MSB)",
   "Crypto-asset service provider (CASP)",
+  "Virtual asset service provider (VASP)",
   "Investment firm",
   "Lender / financing provider",
-  "Other — please specify",
+  "Investment Fund / Private Debt Fund",
 ];
 
 export const MERCHANT_CRYPTO_SERVICES = [
@@ -97,82 +108,77 @@ export const MERCHANT_CRYPTO_SERVICES = [
   "Settlement to merchants in crypto",
 ];
 
+/**
+ * Service / facility labels per family (stored in `offer.data.services`). Doc 07: business accounts collect only the
+ * shared facilities (account structure, currencies and rails live under industry eligibility); Merchant opens Online
+ * payments and In-person POS; Financing lists the 14 product tabs; Correspondent drops Payment clearing and settlement.
+ */
 export const SERVICES: Record<string, string[]> = {
-  bank: [
-    "Operating / commercial bank accounts",
-    "Dedicated client-funds / safeguarding accounts",
-    "Fixed-term deposits",
-    "Automated payroll / bulk salary payments",
-    "Overdraft facilities",
-    "Foreign exchange (FX)",
-    "Corporate cards",
-    "Trade finance",
-    "Letters of credit (LCs)",
-    "Letters of guarantee (LGs)",
-    "Lombard loans / lending against pledged financial assets",
-    "Other — please specify",
-  ],
-  merchant: [
-    "Online card payments",
-    "In-person card payments / POS",
-    "Alternative payment methods (APMs)",
-    "Local payment methods in local currencies",
-    ...MERCHANT_CRYPTO_SERVICES,
-  ],
+  bank: ["Corporate cards", "Savings / fixed deposits", "Foreign exchange (FX)"],
+  merchant: ["Online payments", "In-person POS"],
   private: [
     "Personal banking accounts",
-    "Corporate banking accounts",
-    "Savings / fixed-term deposits",
     "Foreign exchange (FX)",
-    "Investment advisory services",
-    "Discretionary portfolio management",
+    "Savings / fixed-term deposits",
+    "Investment advice / management",
     "Securities custody",
-    "Securities trading / execution",
-    "Lombard loans / lending against pledged financial assets",
-    "Payment cards",
-    "Other — please specify",
   ],
   finance: [
-    "Business loans / working-capital finance",
-    "Revolving credit / overdraft facilities",
-    "Equipment finance / leasing",
-    "Property finance",
-    "Project finance",
-    "Maritime / vessel finance",
+    "Business loans",
+    "Credit facilities / credit lines",
     "Trade finance",
-    "Letters of credit (LCs)",
-    "Letters of guarantee (LGs)",
-    "Invoice finance / factoring",
-    "Acquisition finance",
-    "Refinancing",
-    "Lombard loans / lending against pledged financial assets",
-    "Other — please specify",
+    "Lombard / asset-backed lending",
+    "Project finance",
+    "Shipping / vessel finance",
+    "Private Debt / Direct Lending",
+    "Venture Debt",
+    "Mezzanine",
+    "Bridge",
+    "Real Estate Debt",
+    "Crypto-Backed Lending",
+    "DeFi Lending / Borrowing",
+    "Other Specialised Debt Financing",
   ],
   correspondent: [
     "API connectivity",
     "Bulk payments",
-    "Currency conversion and FX",
-    "Cross border collection and payouts",
-    "Payment clearing and settlement",
-    "Banking as a Service (BaaS)",
+    "Foreign exchange (FX)",
+    "Cross-border collection and payouts",
+    "Banking-as-a-Service (BaaS)",
     "White Label",
-    "Card issuing",
-    "Crypto on ramp (fiat to crypto)",
-    "Crypto off ramp (crypto to fiat)",
-    "Safeguarding of client funds",
-    "Fixed term deposits (institution own funds)",
-    "Other",
+    "Card issuing for clients",
+    "Crypto on-ramp",
+    "Crypto off-ramp",
+    "Fixed-term deposits (own funds)",
+  ],
+  crypto: [
+    "Custody / wallets",
+    "Non-custodial connectivity",
+    "Send and receive",
+    "Crypto-to-crypto exchange",
+    "Fiat-to-crypto",
+    "Crypto-to-fiat",
+    "Fiat deposits",
+    "Fiat withdrawals",
+    "Fiat balances",
+  ],
+  tools: [
+    "Core banking or payments software",
+    "Customer onboarding and identity verification",
+    "Business verification (KYB)",
+    "Compliance and monitoring tools",
+    "Banking-as-a-Service (BaaS)",
   ],
 };
 
 export const BAAS_DESCRIPTION =
   "Banking or payment capabilities supplied to other businesses through an integration or platform. BaaS is not synonymous with a correspondent account and does not automatically include SWIFT, SEPA, cards or third-party fund holding.";
 
-/** Main fiat currencies — CHF removed from shared main pickers (CO06 / M06). */
-export const CURRENCY_OPTIONS = ["EUR", "GBP", "USD"];
+/** G01 — main fiat + Multicurrency + structured Other (ISO under Other). */
+export const CURRENCY_OPTIONS = ["EUR", "GBP", "USD", "Multicurrency", "Other"];
 
-/** Merchant processing alone may name an additional ISO fiat currency. */
-export const MERCHANT_CURRENCY_OPTIONS = ["EUR", "GBP", "USD", "Other"];
+/** Merchant processing may name additional ISO fiat currencies under Other. */
+export const MERCHANT_CURRENCY_OPTIONS = ["EUR", "GBP", "USD", "Multicurrency", "Other"];
 
 export function servicesLegend(family: string): string {
   switch (family) {
@@ -186,6 +192,10 @@ export function servicesLegend(family: string): string {
       return "Financing facilities currently available";
     case "correspondent":
       return "Services currently available to financial institutions";
+    case "crypto":
+      return "Crypto and digital-asset services currently offered";
+    case "tools":
+      return "Tools currently offered";
     default:
       return "Services currently available";
   }
@@ -227,31 +237,8 @@ export const REFERRAL_ATTRIBUTION = [
   "Other — please specify",
 ];
 
-export const INDUSTRIES = [
-  "Agriculture & food production",
-  "Construction & engineering",
-  "Consulting & professional services",
-  "Crypto-asset services — exchange, custody or brokerage",
-  "E-commerce & retail",
-  "Education & training",
-  "Energy & utilities",
-  "Financial services & fintech",
-  "Forex brokerage & CFD dealing",
-  "Healthcare & pharmaceuticals",
-  "Holding & investment companies",
-  "Hospitality & tourism",
-  "Import, export & wholesale trade",
-  "Manufacturing",
-  "Marketing, media & entertainment",
-  "Gambling & betting — real-money wagering",
-  "Real estate",
-  "Shipping, transport & logistics",
-  "Software, IT & telecommunications",
-  "Video games & esports — no gambling or wagering",
-  "Blockchain / crypto software development — no customer asset services",
-  "Other",
-  "Adult industry",
-];
+/** G08 — labels from shared catalogue (no generic Other). */
+export const INDUSTRIES = industryLabels();
 
 export const ENTITY_TYPES = [
   "Private limited company (Ltd / LLC or equivalent)",
@@ -292,13 +279,13 @@ export const STEP_TITLES = [
 ] as const;
 
 export const STEP_LEADS = [
-  "Help SOPHIMA understand your institution and verify the referral relationship.",
-  "Identify the current authorisations supporting your products.",
+  "Start with your institution website, or enter the legal identity manually. SOPHIMA verifies your entity separately.",
+  "Record each authorisation once, with the holding legal entity, scope and delivery arrangement.",
   "Enter common details once. Separate products where eligibility or terms differ.",
   "Record one shared industry and country acceptance policy for the selected services.",
   "Enter common onboarding and payment limits once across selected account services.",
-  "Define the referral process, benefits and confirmations.",
-  "Confirm or edit your information before SOPHIMA review.",
+  "Referral agreement, introduction recipients and benefits. Activation remains subject to SOPHIMA verification.",
+  "Review each section, make the declaration and submit for SOPHIMA verification and publication review.",
 ] as const;
 
 export const DRAFT_STORAGE_KEY = "finsyndeo-whole-review-provider-draft-v1";

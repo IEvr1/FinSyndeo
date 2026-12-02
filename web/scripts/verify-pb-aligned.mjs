@@ -4,6 +4,9 @@
  * Commands: L01, PB01–PB19
  *
  * Run: node scripts/verify-pb-aligned.mjs
+ *
+ * SUPERSEDED by Changes 19-11-26 (01 Individual Private Banking). Several wording checks below intentionally no
+ * longer match the new journey. Use scripts/verify-pb-19-11.mjs and tests/pb-19-11.test.ts instead.
  */
 import { readFileSync, existsSync } from "fs";
 import { join, dirname } from "path";

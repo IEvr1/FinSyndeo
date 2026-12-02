@@ -18,20 +18,21 @@ const APPLICANT_TYPES = [
   {
     value: "company",
     title: "Legal entity",
-    description: "Business banking, merchant services or financing",
+    description: "Business banking, merchant, financing or crypto wallet",
   },
   {
     value: "institution",
     title: "Financial institution",
-    description: "Correspondent / payment accounts",
+    description: "Correspondent / Payment Account",
   },
 ] as const;
 
+/** G01 — Merchant plus bank is not a combined assessment; banking is a separate application. */
 const LEGAL_ENTITY_SERVICES = [
   { value: "bank", label: "Business bank account" },
   { value: "merchant", label: "Merchant account" },
-  { value: "both", label: "Both bank and merchant accounts" },
   { value: "financing", label: "Financing" },
+  { value: "crypto", label: "Company digital crypto wallet" },
 ] as const;
 
 export function ApplicantRouteSelector({ values, onChange, hideChangeApplicantType }: Props) {
@@ -77,12 +78,9 @@ export function ApplicantRouteSelector({ values, onChange, hideChangeApplicantTy
                   checked={accountType === s.value}
                   onChange={() => {
                     onChange("account-type", s.value);
-                    if (s.value === "both") {
-                      onChange("bank-entry", "start");
-                      onChange("find-bank", "Yes");
-                    }
-                    if (s.value === "merchant") {
-                      onChange("find-bank", "No");
+                    // G01 / MC01: merchant acquiring is its own application; banking is applied for separately.
+                    if (s.value === "merchant" || s.value === "bank" || s.value === "crypto" || s.value === "financing") {
+                      onChange("find-bank", "");
                       onChange("bank-entry", "");
                     }
                   }}
@@ -91,9 +89,9 @@ export function ApplicantRouteSelector({ values, onChange, hideChangeApplicantTy
               </label>
             ))}
           </div>
-          {accountType === "both" && (
-            <p className="hint mt-3" data-field="service-scope-summary">
-              Selected services: Bank account + Merchant account
+          {accountType === "merchant" && (
+            <p className="hint mt-2">
+              This assessment covers merchant acquiring only. A business bank account is a separate application.
             </p>
           )}
         </>

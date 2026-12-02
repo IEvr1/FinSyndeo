@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
 import { describe, expect, it } from "vitest";
 import { buildTypedData } from "@/lib/questionnaire/buildTypedData";
 import { isLegalEntityBankFlow } from "@/lib/questionnaire/flows";
@@ -5,10 +6,11 @@ import {
   isMeaningfulText,
   euAgentApplicable,
   licenceActive,
+  selectedAccounts,
   LE_STRUCTURES,
 } from "@/lib/questionnaire/legal-entity-bank-config";
 import { validateLegalEntityBankFields } from "@/lib/questionnaire/validate-legal-entity-bank";
-import { evaluateMatches, fixtureProfile, LEGAL_STRUCTURES } from "@/lib/matching";
+import { criteria, evaluateMatches, fixtureProfile, LEGAL_STRUCTURES } from "@/lib/matching";
 import type { CountryPickers, QuestionnaireValues } from "@/lib/questionnaire/types";
 
 function baseValues(): QuestionnaireValues {
@@ -22,7 +24,16 @@ function baseValues(): QuestionnaireValues {
     "website-status": "available",
     website: "https://acme.example.com",
     industry: "Consulting & professional services",
+    "le-industries": ["Consulting and professional services"],
     activity: "We provide management consulting services to mid-sized European companies.",
+    "le-activity-confirmed": true,
+    "le-activity-confirmed-url": "https://acme.example.com",
+    "le-incorporation-date": "2015-03-01",
+    consent: true,
+    "le-purpose:operations": true,
+    "le-qc-in:operating": "0-50k",
+    "le-qc-out:operating": "0-50k",
+    "le-remote": "preferred",
     licence: "No",
     offices: "incorporation",
     employees: "1–5",
@@ -31,13 +42,15 @@ function baseValues(): QuestionnaireValues {
     "le-curr-level:EUR": "required",
     "le-in-count:operating:EUR": "1-10",
     "le-in-amount:operating:EUR": "0-50k",
-    "le-in-purpose:operating:customer_receipts": true,
+    "le-in-purpose:operating:EUR:customer_receipts": true,
     "le-out-count:operating:EUR": "1-10",
     "le-out-amount:operating:EUR": "0-50k",
-    "le-out-purpose:operating:suppliers": true,
-    "existing-banking": "absent",
+    "le-out-purpose:operating:EUR:suppliers": true,
     corporate: "No",
     "le-bo-count": "1",
+    "le-bo-name:0": "Maria Georgiou",
+    "le-bo-dob:0": "1980-05-12",
+    "le-bo-hold:0": "Directly",
     "le-bo-pct:0": "100",
     "le-bo-res:0": "Cyprus",
     group: "No",
@@ -48,16 +61,24 @@ function baseValues(): QuestionnaireValues {
   };
 }
 
+/** The fixture provider only accepts some industries; accept all so these tests isolate the account predicates. */
+function acceptAllIndustries(profile: Record<string, any>): Record<string, any> {
+  const all = Object.fromEntries((criteria as { industries: string[] }).industries.map((_, i) => [i, "yes"]));
+  return {
+    ...profile,
+    offers: profile.offers.map((o: Record<string, any>) => (o.family === "bank" ? { ...o, data: { ...o.data, industries: all } } : o)),
+  };
+}
 function basePickers(): CountryPickers {
   return {
-    "le-in-countries:operating": ["Germany"],
-    "le-out-countries:operating": ["Germany"],
+    "le-in-countries:operating:EUR": ["Germany"],
+    "le-out-countries:operating:EUR": ["Germany"],
     "le-bo-nat:0": ["Cyprus"],
   };
 }
 
 function allSteps(values: QuestionnaireValues, pickers: CountryPickers) {
-  return [1, 2, 3, 39, 4, 5].map((s) => validateLegalEntityBankFields(s, values, pickers)?.fields ?? {});
+  return [26, 27, 28, 2, 3, 39, 4, 5].map((s) => validateLegalEntityBankFields(s, values, pickers)?.fields ?? {});
 }
 
 describe("LE bank journey", () => {
@@ -106,7 +127,7 @@ describe("LE bank journey", () => {
   });
 
   it("shows licence fields immediately for regulated industries and requires them", () => {
-    const v = { ...baseValues(), industry: "Forex brokerage & CFD dealing" };
+    const v = { ...baseValues(), industry: "Forex brokerage & CFD dealing", "le-industries": ["Forex brokerage and CFD dealing"] };
     expect(licenceActive(v)).toBe(true);
     const f = validateLegalEntityBankFields(2, v, {})?.fields ?? {};
     expect(f["licence-name"]).toBeTruthy();
@@ -119,6 +140,7 @@ describe("LE bank journey", () => {
     const v = {
       ...baseValues(),
       industry: "Gambling & betting — real-money wagering",
+      "le-industries": ["Gambling and betting real-money wagering"],
       incorporation: "Curaçao",
       "licence-jurisdiction": "Curaçao",
     };
@@ -128,20 +150,35 @@ describe("LE bank journey", () => {
     expect(euAgentApplicable({ ...baseValues(), "licence-jurisdiction": "Curaçao" })).toBe(false);
   });
 
-  it("requires client-funds schedule only when the dedicated account is selected", () => {
+  it("requires client-funds schedule only when the dedicated account is selected for a qualifying industry", () => {
     const only = validateLegalEntityBankFields(3, baseValues(), basePickers());
     expect(only).toBeNull();
-    const both = { ...baseValues(), "le-acct:client_funds": true };
+    const fintech = {
+      ...baseValues(),
+      industry: "Financial services and fintech",
+      "le-industries": ["Financial services and fintech"],
+      "le-purpose:operations": false,
+      "le-account-choice": "operating_client_funds",
+    };
+    // Not selected: no client-funds schedule is required and the purpose question is omitted.
+    expect(validateLegalEntityBankFields(3, fintech, basePickers())).toBeNull();
+    const both = { ...fintech, "le-acct:client_funds": true };
     const f = validateLegalEntityBankFields(3, both, basePickers())?.fields ?? {};
-    expect(f["le-in-count:client_funds:EUR"]).toBeTruthy();
-    expect(f["le-out-count:client_funds:EUR"]).toBeTruthy();
+    expect(f["le-in-state:client_funds:EUR"]).toBeTruthy();
+    expect(f["le-out-state:client_funds:EUR"]).toBeTruthy();
+    // Removing the last eligible industry deactivates client funds and its schedules.
+    const removed = { ...both, industry: "Consulting & professional services", "le-industries": ["Consulting and professional services"], "le-purpose:operations": true };
+    expect(validateLegalEntityBankFields(3, removed, basePickers())).toBeNull();
   });
 
-  it("requires at least one account type and currency", () => {
+  it("always includes the operating account and requires an actual currency", () => {
     const v = { ...baseValues(), "le-acct:operating": false };
-    expect(validateLegalEntityBankFields(3, v, basePickers())?.fields["le-accounts"]).toBeTruthy();
+    expect(selectedAccounts(v)).toEqual(["operating"]);
     const v2 = { ...baseValues(), "le-curr:EUR": false };
     expect(validateLegalEntityBankFields(3, v2, basePickers())?.fields["le-currencies"]).toBeTruthy();
+    // Multicurrency never selects a currency by itself.
+    const v3 = { ...v2, "le-curr-multi": true };
+    expect(validateLegalEntityBankFields(3, v3, basePickers())?.fields["le-currencies"]).toBeTruthy();
   });
 
   it("enforces 75–100% beneficial ownership coverage", () => {
@@ -164,8 +201,12 @@ describe("LE bank journey", () => {
       "entity-type": "Trust",
       "le-trust-count": "3",
       "le-trust-role:0": "Settlor",
+      "le-trust-name:0": "Peter Smith",
+      "le-trust-dob:0": "1960-01-02",
       "le-trust-res:0": "Jersey",
       "le-trust-role:1": "Trustee",
+      "le-trust-name:1": "Anna Jones",
+      "le-trust-dob:1": "1975-09-30",
       "le-trust-res:1": "Jersey",
       "le-trust-role:2": "Beneficiary class",
       "le-trust-desc:2": "Children and grandchildren of the settlor",
@@ -181,6 +222,8 @@ describe("LE bank journey", () => {
       "entity-type": "Foundation",
       "le-role-count": "1",
       "le-role-role:0": "Founder",
+      "le-role-name:0": "Eleni Pavlou",
+      "le-role-dob:0": "1970-11-20",
       "le-role-res:0": "Cyprus",
       "nonshare-structure": "A council of three members governs the foundation.",
     };
@@ -189,32 +232,41 @@ describe("LE bank journey", () => {
 
   it("requires structure-specific capacity for contact", () => {
     const trust = { ...baseValues(), "entity-type": "Trust", "representative-role": "Authorised trust representative" };
-    const r = validateLegalEntityBankFields(5, trust, {});
+    const r = validateLegalEntityBankFields(27, trust, {});
     expect(r?.fields["representative-firm"]).toBeTruthy();
     expect(r?.fields["representative-role"]).toBeUndefined();
   });
 });
 
 describe("LE bank typed data + matching", () => {
-  it("emits anonymous ownership, account types, currency priorities and rails", () => {
+  const clientFundsValues = (): QuestionnaireValues => ({
+    ...baseValues(),
+    industry: "Financial services and fintech",
+    "le-industries": ["Financial services and fintech"],
+    "le-purpose:operations": false,
+    "le-acct:client_funds": true,
+    "le-in-count:client_funds:EUR": "11-50",
+    "le-in-amount:client_funds:EUR": "50k-200k",
+    "le-in-client-desc:client_funds:EUR": "Client trading deposits received from retail clients",
+    "le-out-count:client_funds:EUR": "none",
+    "le-out-amount:client_funds:EUR": "none",
+    licence: "No",
+    "le-licence-status": "",
+  });
+
+  it("emits identified ownership, account types, currency priorities and rails", () => {
     const v: QuestionnaireValues = {
-      ...baseValues(),
-      "le-acct:client_funds": true,
-      "le-in-count:client_funds:EUR": "11-50",
-      "le-in-amount:client_funds:EUR": "50k-200k",
-      "le-in-purpose:client_funds:client_funds_in": true,
-      "le-out-count:client_funds:EUR": "none",
-      "le-out-amount:client_funds:EUR": "none",
+      ...clientFundsValues(),
       "le-rail:eur_sepa": true,
       "le-svc:cards": true,
       "le-svc-level:cards": "required",
     };
-    const p: CountryPickers = { ...basePickers(), "le-in-countries:client_funds": ["France"] };
+    const p: CountryPickers = { ...basePickers(), "le-in-countries:client_funds:EUR": ["France"] };
     const typed = buildTypedData(v, p) as Record<string, any>;
     expect(typed.applicant.entityType).toBe("Private limited company (Ltd / LLC or equivalent)");
     expect(typed.applicant.legalStructure).toBe("Private limited company");
-    expect(typed.applicant.persons[0].anonymous).toBe(true);
-    expect(typed.applicant.persons[0].fullName).toBeUndefined();
+    expect(typed.applicant.persons[0].fullName).toBe("Maria Georgiou");
+    expect(typed.applicant.persons[0].holding).toBe("Directly");
     const bank = typed.requirements.bank;
     expect(bank.accounts.requested).toBe("both");
     expect(bank.currencies).toEqual([{ key: "bank.currency.EUR", value: "EUR", level: "essential" }]);
@@ -227,23 +279,15 @@ describe("LE bank typed data + matching", () => {
   });
 
   it("treats operating-only support for a both-accounts request as partial coverage", () => {
-    const v: QuestionnaireValues = {
-      ...baseValues(),
-      "le-acct:client_funds": true,
-      "le-in-count:client_funds:EUR": "1-10",
-      "le-in-amount:client_funds:EUR": "0-50k",
-      "le-in-purpose:client_funds:client_funds_in": true,
-      "le-out-count:client_funds:EUR": "none",
-      "le-out-amount:client_funds:EUR": "none",
-    };
-    const typed = buildTypedData(v, { ...basePickers(), "le-in-countries:client_funds": ["France"] });
+    const v: QuestionnaireValues = clientFundsValues();
+    const typed = buildTypedData(v, { ...basePickers(), "le-in-countries:client_funds:EUR": ["France"] });
     const provider = { id: "p1", code: "P1", name: "Provider 1", country: "Cyprus", approved: true, agreement: true, active: true, introEligible: true };
-    const result = evaluateMatches(typed as Record<string, unknown>, [provider], { p1: fixtureProfile(provider) });
+    const result = evaluateMatches(typed as Record<string, unknown>, [provider], { p1: acceptAllIndustries(fixtureProfile(provider)) });
     const row = result.matches[0];
     expect(row.coverageStatus).toBe("Partial coverage");
 
     const operatingOnly = buildTypedData(baseValues(), basePickers());
-    const r2 = evaluateMatches(operatingOnly as Record<string, unknown>, [provider], { p1: fixtureProfile(provider) });
+    const r2 = evaluateMatches(operatingOnly as Record<string, unknown>, [provider], { p1: acceptAllIndustries(fixtureProfile(provider)) });
     expect(r2.matches[0].coverageStatus).not.toBe("Partial coverage");
   });
 });

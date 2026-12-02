@@ -1,17 +1,20 @@
 "use client";
 
+import { FieldError } from "@/components/questionnaire/private-banking/shared";
 import {
+  MERCHANT_HISTORY_KEYS as H,
+  MERCHANT_HISTORY_PROVIDE_NOTE,
   MERCHANT_HISTORY_STATUS,
-  MERCHANT_PCI_HELPER,
+  MERCHANT_PCI_OPTIONAL_HELPER,
   MERCHANT_PCI_STATUS,
+  MERCHANT_RATIO_HELP,
   MERCHANT_STATEMENT_AVAILABILITY,
-  MERCHANT_STATEMENT_NOTE,
   chargebackCountKey,
   chargebackRatioKey,
   chargebackUnavailableKey,
   formatChargebackMonthLabel,
-  lastSixCompletedMonths,
 } from "@/lib/questionnaire/merchant-config";
+import { applicableHistoryMonths, bool, latestCompletedMonth, str } from "@/lib/questionnaire/merchant-helpers";
 import type { FieldValue, QuestionnaireValues } from "@/lib/questionnaire/types";
 
 type Props = {
@@ -20,216 +23,265 @@ type Props = {
   fieldErrors?: Record<string, string>;
 };
 
-function FieldError({ id, errors }: { id: string; errors?: Record<string, string> }) {
-  const msg = errors?.[id];
-  if (!msg) return null;
-  return (
-    <p className="field-error" id={`${id}-error`} role="alert">
-      {msg}
-    </p>
-  );
-}
-
-function bool(v: unknown): boolean {
-  return v === true || v === "true" || v === "Yes" || v === "on";
-}
-
-function applicableMonths(values: QuestionnaireValues): string[] {
-  const all = lastSixCompletedMonths();
-  const raw = Number(String(values["merchant-history-months"] ?? values["history-months"] ?? values["completed-months"] ?? "").replace(/,/g, ""));
-  if (!Number.isFinite(raw)) return all;
-  const completed = Math.max(0, Math.min(6, Math.floor(raw)));
-  if (completed === 0) return [];
-  return all.slice(0, completed);
-}
-
+/**
+ * MC06: short processing history. At most six applicable completed months of chargeback figures, newest first,
+ * built backwards from the last processing month for a former processor. A new merchant has no history requirements.
+ * Unavailable figures never become zero and never need an explanation.
+ */
 export function HistoryStep({ values, onChange, fieldErrors }: Props) {
-  const status = String(values["merchant-history-status"] || values.history || "");
+  const status = str(values[H.status] || values.history);
   const experienced = status === "currently" || status === "previously";
-  const months = applicableMonths(values);
+  const months = applicableHistoryMonths(values);
+  const completed = Number(str(values[H.months] ?? values["history-months"] ?? values["completed-months"]));
+  const allUnavailable = bool(values[H.unavailableAll]);
+
+  function markAll(on: boolean) {
+    onChange(H.unavailableAll, on);
+    for (const ym of months) {
+      onChange(chargebackUnavailableKey(ym), on);
+      if (on) {
+        onChange(chargebackCountKey(ym), "");
+        onChange(chargebackRatioKey(ym), "");
+      }
+    }
+  }
 
   return (
     <>
       <p className="lead">Processing history</p>
 
-      <fieldset className="field" data-field="merchant-history-status">
+      <fieldset className="field" data-field={H.status}>
         <legend className="field-label">Card processing status</legend>
         {MERCHANT_HISTORY_STATUS.map((s) => (
           <label key={s.value} className="checkline" style={{ marginBottom: "0.5rem" }}>
             <input
               type="radio"
-              name="merchant-history-status"
+              name={H.status}
               checked={status === s.value}
               onChange={() => {
-                onChange("merchant-history-status", s.value);
+                onChange(H.status, s.value);
                 onChange("history", s.value);
+                if (s.value === "never") {
+                  // A new merchant has no historical chargeback requirements.
+                  onChange(H.months, "");
+                  onChange(H.lastMonth, "");
+                  onChange(H.unavailableAll, false);
+                }
+                if (s.value !== "previously") onChange(H.lastMonth, "");
               }}
             />
             <span>{s.label}</span>
           </label>
         ))}
       </fieldset>
-      <FieldError id="merchant-history-status" errors={fieldErrors} />
+      <FieldError id={H.status} errors={fieldErrors} />
 
       {experienced && (
-        <>
-          <label className="field" data-field="merchant-history-months">
-            <span>Completed processing months</span>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <label className="field" data-field={H.months}>
+            <span>Total completed processing months</span>
             <input
               type="number"
               min={0}
-              max={120}
+              max={600}
               step={1}
-              value={String(
-                values["merchant-history-months"] ??
-                  values["history-months"] ??
-                  values["completed-months"] ??
-                  ""
-              )}
+              inputMode="numeric"
+              value={str(values[H.months] ?? values["history-months"] ?? values["completed-months"])}
               onChange={(e) => {
-                onChange("merchant-history-months", e.target.value);
+                onChange(H.months, e.target.value);
                 onChange("history-months", e.target.value);
                 onChange("completed-months", e.target.value);
               }}
             />
-            <small className="hint">0 is allowed for a new launch. Chargeback grid uses up to the last 6 completed calendar months.</small>
+            <small className="hint">Up to the latest six completed months are shown below.</small>
+            <FieldError id={H.months} errors={fieldErrors} />
           </label>
-          <FieldError id="merchant-history-months" errors={fieldErrors} />
-        </>
-      )}
-
-      <label className="field" data-field="merchant-statement-availability">
-        <span>
-          Statement availability <span className="optional">Optional</span>
-        </span>
-        <select
-          value={String(values["merchant-statement-availability"] ?? "")}
-          onChange={(e) => onChange("merchant-statement-availability", e.target.value)}
-        >
-          <option value="">Select…</option>
-          {MERCHANT_STATEMENT_AVAILABILITY.map((s) => (
-            <option key={s.value} value={s.value}>
-              {s.label}
-            </option>
-          ))}
-        </select>
-        <small className="hint">{MERCHANT_STATEMENT_NOTE}</small>
-      </label>
-
-      <label className="field" data-field="merchant-current-provider">
-        <span>
-          Current processing provider <span className="optional">Optional</span>
-        </span>
-        <input
-          value={String(values["merchant-current-provider"] ?? values["current-provider"] ?? "")}
-          onChange={(e) => {
-            onChange("merchant-current-provider", e.target.value);
-            onChange("current-provider", e.target.value);
-          }}
-        />
-      </label>
-
-      {experienced && months.length > 0 && (
-        <div className="panel mb-4">
-          <h3 className="mt-0">Chargebacks — last completed months</h3>
-          <p className="hint mb-3">
-            Enter count and chargeback-to-sales ratio (%), or mark figures unavailable with an explanation.
-          </p>
-          <div className="grid gap-3">
-            {months.map((ym) => {
-              const unavailable = bool(values[chargebackUnavailableKey(ym)]);
-              const reasonKey = `${chargebackUnavailableKey(ym)}-reason`;
-              return (
-                <div key={ym} className="panel nested-panel">
-                  <h3 className="mt-0 mb-2">{formatChargebackMonthLabel(ym)}</h3>
-                  <label className="checkline">
-                    <input
-                      type="checkbox"
-                      checked={unavailable}
-                      onChange={(e) => {
-                        onChange(chargebackUnavailableKey(ym), e.target.checked);
-                        if (e.target.checked) {
-                          onChange(chargebackCountKey(ym), "");
-                          onChange(chargebackRatioKey(ym), "");
-                        }
-                      }}
-                    />
-                    <span>Figures unavailable</span>
-                  </label>
-                  {unavailable ? (
-                    <>
-                      <label className="field" data-field={reasonKey}>
-                        <span>Explanation</span>
-                        <textarea
-                          rows={2}
-                          value={String(
-                            values[`merchant-cb-unavailable-reason:${ym}`] || values[reasonKey] || ""
-                          )}
-                          onChange={(e) => {
-                            onChange(reasonKey, e.target.value);
-                            onChange(`merchant-cb-unavailable-reason:${ym}`, e.target.value);
-                          }}
-                        />
-                      </label>
-                      <FieldError id={reasonKey} errors={fieldErrors} />
-                    </>
-                  ) : (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <label className="field" data-field={chargebackCountKey(ym)}>
-                        <span>Chargeback count</span>
-                        <input
-                          type="number"
-                          min={0}
-                          step={1}
-                          value={String(values[chargebackCountKey(ym)] ?? "")}
-                          onChange={(e) => onChange(chargebackCountKey(ym), e.target.value)}
-                        />
-                      </label>
-                      <label className="field" data-field={chargebackRatioKey(ym)}>
-                        <span>Chargeback ratio (%)</span>
-                        <input
-                          type="number"
-                          min={0}
-                          step={0.01}
-                          value={String(values[chargebackRatioKey(ym)] ?? "")}
-                          onChange={(e) => onChange(chargebackRatioKey(ym), e.target.value)}
-                        />
-                      </label>
-                      <FieldError id={chargebackCountKey(ym)} errors={fieldErrors} />
-                      <FieldError id={chargebackRatioKey(ym)} errors={fieldErrors} />
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
+          {status === "previously" && (
+            <label className="field" data-field={H.lastMonth}>
+              <span>Last month in which card payments were processed</span>
+              <input
+                type="month"
+                max={latestCompletedMonth()}
+                value={str(values[H.lastMonth])}
+                onChange={(e) => onChange(H.lastMonth, e.target.value)}
+              />
+              <FieldError id={H.lastMonth} errors={fieldErrors} />
+            </label>
+          )}
         </div>
       )}
 
-      <label className="field" data-field="merchant-fraud">
-        <span>
-          Fraud ratio (%) <span className="optional">Optional</span>
-        </span>
-        <input
-          type="number"
-          min={0}
-          step={0.01}
-          value={String(values["merchant-fraud"] ?? values["fraud-ratio"] ?? "")}
-          onChange={(e) => {
-            onChange("merchant-fraud", e.target.value);
-            onChange("fraud-ratio", e.target.value);
-          }}
-        />
-      </label>
+      {experienced && months.length > 0 && (
+        <section className="panel mb-4">
+          <div className="flex flex-wrap justify-between items-center gap-3 mb-2">
+            <h3 className="mt-0 mb-0">Chargebacks, latest {months.length} completed {months.length === 1 ? "month" : "months"}</h3>
+            <button type="button" className="btn btn-secondary" onClick={() => markAll(!allUnavailable)}>
+              {allUnavailable ? "Clear unavailable marks" : "Mark all figures unavailable"}
+            </button>
+          </div>
+          <p className="hint mb-2">{MERCHANT_RATIO_HELP} Genuine zeroes are accepted; unavailable is not the same as zero.</p>
+          <div className="hidden md:grid grid-cols-12 gap-3 field-label" aria-hidden="true">
+            <span className="col-span-3">Month</span>
+            <span className="col-span-3">Chargeback count</span>
+            <span className="col-span-3">Chargeback ratio (%)</span>
+            <span className="col-span-3">Figures unavailable</span>
+          </div>
+          {months.map((ym) => {
+            const unavailable = allUnavailable || bool(values[chargebackUnavailableKey(ym)]);
+            return (
+              <div key={ym} className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end mb-2">
+                <p className="md:col-span-3 mb-0">{formatChargebackMonthLabel(ym)}</p>
+                <label className="field md:col-span-3 mb-0" data-field={chargebackCountKey(ym)}>
+                  <span className="md:sr-only">Chargeback count</span>
+                  <input
+                    type="number"
+                    min={0}
+                    step={1}
+                    inputMode="numeric"
+                    disabled={unavailable}
+                    value={unavailable ? "" : str(values[chargebackCountKey(ym)])}
+                    onChange={(e) => onChange(chargebackCountKey(ym), e.target.value)}
+                    aria-label={`Chargeback count ${formatChargebackMonthLabel(ym)}`}
+                  />
+                </label>
+                <label className="field md:col-span-3 mb-0" data-field={chargebackRatioKey(ym)}>
+                  <span className="md:sr-only">Chargeback ratio (%)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    step={0.01}
+                    inputMode="decimal"
+                    disabled={unavailable}
+                    value={unavailable ? "" : str(values[chargebackRatioKey(ym)])}
+                    onChange={(e) => onChange(chargebackRatioKey(ym), e.target.value)}
+                    aria-label={`Chargeback ratio (%) ${formatChargebackMonthLabel(ym)}`}
+                  />
+                </label>
+                <label className="checkline md:col-span-3">
+                  <input
+                    type="checkbox"
+                    checked={unavailable}
+                    onChange={(e) => {
+                      if (allUnavailable && !e.target.checked) onChange(H.unavailableAll, false);
+                      onChange(chargebackUnavailableKey(ym), e.target.checked);
+                      if (e.target.checked) {
+                        onChange(chargebackCountKey(ym), "");
+                        onChange(chargebackRatioKey(ym), "");
+                      }
+                    }}
+                  />
+                  <span>Unavailable</span>
+                </label>
+                <div className="md:col-span-12">
+                  <FieldError id={chargebackCountKey(ym)} errors={fieldErrors} />
+                  <FieldError id={chargebackRatioKey(ym)} errors={fieldErrors} />
+                </div>
+              </div>
+            );
+          })}
+          {(Number.isFinite(completed) ? completed : 0) < 6 && (
+            <label className="field mt-2" data-field={H.availableMonths}>
+              <span>
+                How many months of history could be provided? <span className="optional">Optional</span>
+              </span>
+              <input
+                type="number"
+                min={0}
+                step={1}
+                inputMode="numeric"
+                value={str(values[H.availableMonths])}
+                onChange={(e) => onChange(H.availableMonths, e.target.value)}
+              />
+              <FieldError id={H.availableMonths} errors={fieldErrors} />
+            </label>
+          )}
+          <label className="field mt-2">
+            <span>
+              Explanation <span className="optional">Optional</span>
+            </span>
+            <textarea
+              rows={2}
+              value={str(values["merchant-cb-explanation"])}
+              onChange={(e) => onChange("merchant-cb-explanation", e.target.value)}
+            />
+            <small className="hint">An explanation never prevents you from continuing.</small>
+          </label>
+        </section>
+      )}
+
+      {experienced && (
+        <>
+          <label className="field" data-field="merchant-current-provider">
+            <span>
+              Current processing provider <span className="optional">Optional</span>
+            </span>
+            <input
+              value={str(values["merchant-current-provider"] ?? values["current-provider"])}
+              onChange={(e) => {
+                onChange("merchant-current-provider", e.target.value);
+                onChange("current-provider", e.target.value);
+              }}
+            />
+          </label>
+
+          <label className="field" data-field="merchant-statement-availability">
+            <span>
+              Could this history be provided to a financial institution? <span className="optional">Optional</span>
+            </span>
+            <select
+              value={str(values["merchant-statement-availability"])}
+              onChange={(e) => onChange("merchant-statement-availability", e.target.value)}
+            >
+              <option value="">Select…</option>
+              {MERCHANT_STATEMENT_AVAILABILITY.map((s) => (
+                <option key={s.value} value={s.value}>
+                  {s.label}
+                </option>
+              ))}
+            </select>
+            <small className="hint">{MERCHANT_HISTORY_PROVIDE_NOTE}</small>
+          </label>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <label className="field" data-field="merchant-fraud">
+              <span>
+                Fraud ratio (%) <span className="optional">Optional</span>
+              </span>
+              <input
+                type="number"
+                min={0}
+                step={0.01}
+                inputMode="decimal"
+                value={str(values["merchant-fraud"] ?? values["fraud-ratio"])}
+                onChange={(e) => {
+                  onChange("merchant-fraud", e.target.value);
+                  onChange("fraud-ratio", e.target.value);
+                  if (!e.target.value) onChange(H.fraudMonth, "");
+                }}
+              />
+            </label>
+            {str(values["merchant-fraud"] ?? values["fraud-ratio"]) !== "" && (
+              <label className="field" data-field={H.fraudMonth}>
+                <span>
+                  Fraud ratio reporting month <span className="optional">Optional</span>
+                </span>
+                <input
+                  type="month"
+                  max={latestCompletedMonth()}
+                  value={str(values[H.fraudMonth])}
+                  onChange={(e) => onChange(H.fraudMonth, e.target.value)}
+                />
+              </label>
+            )}
+          </div>
+        </>
+      )}
 
       <label className="field" data-field="merchant-pci">
         <span>
-          PCI posture <span className="optional">Optional</span>
+          PCI DSS status <span className="optional">Optional</span>
         </span>
-        <select
-          value={String(values["merchant-pci"] ?? "")}
-          onChange={(e) => onChange("merchant-pci", e.target.value)}
-        >
+        <select value={str(values["merchant-pci"])} onChange={(e) => onChange("merchant-pci", e.target.value)}>
           <option value="">Select…</option>
           {MERCHANT_PCI_STATUS.map((s) => (
             <option key={s.value} value={s.value}>
@@ -237,7 +289,7 @@ export function HistoryStep({ values, onChange, fieldErrors }: Props) {
             </option>
           ))}
         </select>
-        <small className="hint">{MERCHANT_PCI_HELPER}</small>
+        <small className="hint">{MERCHANT_PCI_OPTIONAL_HELPER}</small>
       </label>
     </>
   );

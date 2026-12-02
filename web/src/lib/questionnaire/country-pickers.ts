@@ -28,9 +28,9 @@ export function countryPickerLabel(id: string): string {
   const labels: Record<string, string> = {
     "pb-nationality": "Nationality / citizenship",
     "pb-tax": "Country(ies) of tax residence",
-    "pb-origin-country": "Country / countries from which the initial transfer will be sent",
-    "pb-incoming": "Countries you expect to receive funds from",
-    "pb-outgoing": "Countries you expect to send funds to",
+    "pb-origin-country": "Initial origin countries (optional)",
+    "pb-incoming": "Main countries funds come from",
+    "pb-outgoing": "Main countries funds are sent to",
     "fi-client-countries": "Underlying client countries",
     "fi-underlying-countries": "Underlying client countries (specific list)",
     "fi-incoming": "Operational incoming countries",

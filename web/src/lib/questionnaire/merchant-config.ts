@@ -18,14 +18,9 @@ export function isMerchantEntityTypeAllowed(value: string): boolean {
   return (MERCHANT_ENTITY_TYPES as readonly string[]).includes(value);
 }
 
-/* ─── Industries (MC02) — provider catalogue with Other last ──────────────── */
+/* ─── Industries (MC02 / G08) — shared catalogue, no generic Other ────────── */
 
-/** Same labels as provider-apply INDUSTRIES; Adult before Other so Other is last. */
-export const INDUSTRIES = [
-  ...PROVIDER_INDUSTRIES.filter((i) => i !== "Other" && i !== "Adult industry"),
-  "Adult industry",
-  "Other",
-] as const;
+export const INDUSTRIES = [...PROVIDER_INDUSTRIES] as const;
 
 export const MERCHANT_INDUSTRIES = INDUSTRIES;
 
@@ -306,7 +301,8 @@ export type MerchantMarketRow = {
   kind: "country" | "region";
   name: string;
   sharePercent: string;
-  methods: MerchantMethodLine[];
+  /** @deprecated MC05: per-market methods are retired; kept only so legacy drafts parse (archived, never matched). */
+  methods?: MerchantMethodLine[];
 };
 
 export const marketsKey = "merchant-markets";
@@ -354,17 +350,16 @@ export const MERCHANT_SHARE_TOLERANCE = 0.01;
  * Blocked processing countries are excluded via the platform country policy —
  * a region choice must not reintroduce excluded markets.
  */
+/** G08 agreed regions. */
 export const REGIONS = [
-  "European Union (EU)",
+  "European Union",
   "United Kingdom",
-  "United States",
-  "Canada",
-  "Latin America & Caribbean",
-  "Other Europe",
-  "Middle East",
-  "Asia (excluding Middle East)",
-  "Africa",
-  "Oceania",
+  "Europe outside the EU and UK",
+  "Middle East and North Africa",
+  "Sub-Saharan Africa",
+  "Asia-Pacific",
+  "North America",
+  "Latin America and Caribbean",
 ] as const;
 
 export const MERCHANT_REGIONS = REGIONS;
@@ -536,40 +531,95 @@ export const MERCHANT_CONTACT_CAPACITIES = CONTACT_CAPACITIES;
 
 /* ─── Step ids (MC01 / MB01) ──────────────────────────────────────────────── */
 
+/**
+ * MC01 final order: Quick Check -> contact and authority -> Entity details -> Business activity -> Payment channels
+ * -> Customer markets and payment methods -> Processing history -> Settlement -> Ownership and control -> Review.
+ * Pricing (10), Contact and onboarding (5) and Bank account requirements (3) no longer exist (MC07 / G01).
+ */
+export const MERCHANT_STEP = {
+  selector: 1,
+  /** Merchant-only page ids (61-63) so they never collide with other routes' pages (PB 19-25, CB 26-28, CO 30-39). */
+  quickCheck: 61,
+  contact: 62,
+  entity: 63,
+  business: 2,
+  channels: 7,
+  markets: 8,
+  history: 9,
+  settlement: 11,
+  ownership: 4,
+  review: 40,
+} as const;
+
 export const MERCHANT_STEP_IDS = [
+  "quick_check",
+  "contact_authority",
   "entity",
   "business_activity",
   "payment_channels",
-  "markets_volumes",
+  "markets_methods",
   "processing_history",
-  "pricing_requirements",
   "settlement",
-  "bank_requirements",
   "ownership",
-  "contact_onboarding",
   "review",
 ] as const;
 
 export type MerchantStepId = (typeof MERCHANT_STEP_IDS)[number];
 
 export const MERCHANT_STEP_LABELS: Record<MerchantStepId, string> = {
+  quick_check: "Quick Check",
+  contact_authority: "Contact and authority",
   entity: "Entity details",
   business_activity: "Business activity",
   payment_channels: "Payment channels and integration",
-  markets_volumes: "Customer markets and processing volumes",
+  markets_methods: "Customer markets and payment methods",
   processing_history: "Processing history",
-  pricing_requirements: "Pricing and additional requirements",
   settlement: "Settlement",
-  bank_requirements: "Bank account requirements",
   ownership: "Ownership and control",
-  contact_onboarding: "Contact and onboarding",
-  review: "Review",
+  review: "Review and exclusions",
 };
 
-/** Merchant-only navigation — Existing banking removed (MC18); bank step only when combined. */
-export function merchantStepOrder(includeBank: boolean): MerchantStepId[] {
-  return MERCHANT_STEP_IDS.filter((id) => includeBank || id !== "bank_requirements");
-}
+/** Questionnaire page numbers in order (page 1 is the service selector and is not listed here). */
+export const MERCHANT_FLOW_PAGES: readonly number[] = [
+  MERCHANT_STEP.quickCheck,
+  MERCHANT_STEP.contact,
+  MERCHANT_STEP.entity,
+  MERCHANT_STEP.business,
+  MERCHANT_STEP.channels,
+  MERCHANT_STEP.markets,
+  MERCHANT_STEP.history,
+  MERCHANT_STEP.settlement,
+  MERCHANT_STEP.ownership,
+];
+
+/** Pages that belong to the full questionnaire (anything after Quick Check and the contact/authority page). */
+export const MERCHANT_FULL_QUESTIONNAIRE_PAGES: readonly number[] = [
+  MERCHANT_STEP.entity,
+  MERCHANT_STEP.business,
+  MERCHANT_STEP.channels,
+  MERCHANT_STEP.markets,
+  MERCHANT_STEP.history,
+  MERCHANT_STEP.settlement,
+  MERCHANT_STEP.ownership,
+  MERCHANT_STEP.review,
+];
+
+/** Retired pages. Older drafts that reference them are never resumed on them and their answers are archived. */
+export const MERCHANT_RETIRED_PAGES: readonly number[] = [3, 5, 10];
+
+export const MERCHANT_RETIRED_KEYS = [
+  "merchant-target-rate",
+  "target-rate",
+  "merchant-future-methods",
+  "merchant-bank-pref",
+  "onboarding-no-preference",
+  "relationship-manager-language",
+  "relationship-manager-language-level",
+  "merchant-settlement-bank",
+  "settlement-bank",
+  "website-summary",
+  "website-summary-confirmed",
+] as const;
 
 export function channelKey(id: string) {
   return `merchant-channel:${id}`;
@@ -598,3 +648,307 @@ export function salesRoleKey() {
 export function newMarketRowId() {
   return `mkt-${Math.random().toString(36).slice(2, 10)}`;
 }
+
+/* ═══ Doc 03 (MC01–MC13) additions ═════════════════════════════════════════ */
+
+/* ─── MC01 Quick Check ───────────────────────────────────────────────────── */
+
+export const MERCHANT_QC_PICKER = {
+  industries: "merchant-industries",
+  scopeTypes: "merchant-scope-types",
+  scopeCountries: "merchant-scope-countries",
+  customerMarkets: "merchant-qc-markets",
+  localCurrencies: "merchant-local-currencies",
+  /** Shared exclusion engine (exclusions.ts) reads this picker id; reuse it so lock/apply logic is identical. */
+  exclusions: "pb-exclusions",
+} as const;
+
+export const MERCHANT_QC_KEYS = {
+  mode: "merchant-qc-mode",
+  runAt: "merchant-qc-run-at",
+  savedAt: "merchant-qc-saved-at",
+  hash: "merchant-qc-hash",
+  noOptions: "merchant-qc-no-options",
+  volume: "merchant-qc-volume-eur",
+  notify: "merchant-qc-notify-future",
+  websiteDecision: "merchant-qc-website-decision",
+  websiteReviewed: "merchant-website-reviewed",
+  extractMeta: "merchant-extract-meta",
+  exclusionsLocked: "pb-exclusions-locked",
+} as const;
+
+export type MerchantQcMode = "manual" | "guided";
+
+/** MC01.4 methods needed in Quick Check (same ids as the full questionnaire method rows). */
+export const MERCHANT_QC_METHODS_NEEDED = [
+  { id: "cards", label: "Cards" },
+  { id: "ewallets", label: "E-wallets (PayPal, Apple Pay, Google Pay)" },
+  { id: "wire", label: "Wire transfers" },
+  { id: "local_a2a", label: "Local account-to-account payments" },
+  { id: "open_banking", label: "Open banking" },
+  { id: "crypto", label: "Crypto payment" },
+] as const;
+
+/** Monthly processing volume bands (EUR equivalent). The initial figure is an overall estimate only. */
+export const MERCHANT_QC_VOLUME_BANDS = [
+  { id: "lt_50k", label: "Under €50,000", maxEur: 49_999 },
+  { id: "50k_250k", label: "€50,000 – €250,000", maxEur: 250_000 },
+  { id: "250k_1m", label: "€250,000 – €1 million", maxEur: 1_000_000 },
+  { id: "1m_5m", label: "€1 million – €5 million", maxEur: 5_000_000 },
+  { id: "gt_5m", label: "Over €5 million", maxEur: null },
+  { id: "unknown", label: "Not yet known", maxEur: null },
+] as const;
+
+export const MERCHANT_QC_NOTICE =
+  "Your full questionnaire, screening and provider checks may reduce the number of solutions significantly, or leave none.";
+
+export const MERCHANT_PRELIMINARY_EXPLANATION =
+  "A preliminary option is an indication from your Quick Check answers only. A screened eligible result is released after your full questionnaire, manual SOPHIMA review and provider eligibility checks.";
+
+export const MERCHANT_QC_REFRESH_DAYS = 30;
+
+/* ─── MC02 contact and authority ─────────────────────────────────────────── */
+
+export const MERCHANT_CONTACT_KEYS = {
+  name: "contact-name",
+  email: "contact-email",
+  capacity: "representative-role",
+  capacityOther: "representative-role-other",
+  declaration: "representative-authority",
+  privacyAck: "merchant-privacy-ack",
+  signatoryName: "merchant-signatory-name",
+  signatoryEmail: "merchant-signatory-email",
+  authorityStatus: "merchant-authority-status",
+  authorityFingerprint: "merchant-authority-fingerprint",
+} as const;
+
+/** The only capacity that may continue on its own declaration. */
+export const MERCHANT_DIRECTOR_CAPACITY = "Director";
+
+/* ─── MC03 business activity ─────────────────────────────────────────────── */
+
+export const MERCHANT_MIN_ACTIVITY_WORDS = 3;
+export const MERCHANT_MIN_ACTIVITY_CHARS = 20;
+
+/** Catalogue ids whose activity always needs authorisation details. */
+export const MERCHANT_LICENCE_REQUIRED_INDUSTRIES = [
+  "forex_cfd",
+  "gambling_betting",
+  "crypto_asset_services",
+  "money_transfer_remittance",
+] as const;
+
+/** Catalogue ids where authorisation depends on the business model: ask first. */
+export const MERCHANT_LICENCE_CONDITIONAL_INDUSTRIES = [
+  "financial_services_fintech",
+  "fiduciary_corporate",
+  "healthcare_pharma",
+  "cbd_products",
+  "adult_industry",
+  "arms_defence",
+  "precious_metals_stones",
+  "tobacco_vaping",
+] as const;
+
+/** Industry ids that qualify for the EU payment-agent (subsidiary) question (MC10). */
+export const MERCHANT_EU_AGENT_INDUSTRIES = ["forex_cfd", "gambling_betting"] as const;
+export const MERCHANT_INDUSTRY_ECOMMERCE = "ecommerce_retail";
+export const MERCHANT_CRM_INDUSTRIES = ["forex_cfd", "gambling_betting"] as const;
+
+/* ─── MC04 channels ──────────────────────────────────────────────────────── */
+
+export const MERCHANT_CHECKOUT_STATUS = [
+  { value: "live", label: "Live website / app" },
+  { value: "pre_launch", label: "Under development / pre-launch" },
+  { value: "not_decided", label: "Not yet decided" },
+] as const;
+
+export const MERCHANT_CRM_LABEL = "CRM / back-office / cashier system";
+export const MERCHANT_CRM_HELPER = "Name the system you use or would like to use.";
+
+export const MERCHANT_FULFILMENT_LABEL_DEFAULT = "Typical time from payment to delivery or service";
+export const MERCHANT_FULFILMENT_LABEL_ACCOUNT_CREDIT = "Time from payment to account credit";
+
+/* ─── MC05 payment methods ───────────────────────────────────────────────── */
+
+export const MERCHANT_METHODS_KEY = "merchant-methods";
+export const MERCHANT_CARD_VOLUME_EUR_KEY = "merchant-card-volume-eur";
+export const MERCHANT_CARD_COUNT_KEY = "merchant-card-count";
+
+export type MerchantMethodId = "cards" | "ewallets" | "wire" | "local_a2a" | "open_banking" | "crypto";
+
+export type MerchantLocalMethodLine = { id: string; name: string; currencies: string[] };
+
+/** One business-wide row per payment method (independent of customer markets). */
+export type MerchantMethodRow = {
+  id: MerchantMethodId;
+  sharePercent: string;
+  /** Fiat ISO codes (Cards, E-wallets, Wire, Open banking). Never used for Crypto. */
+  currencies: string[];
+  /** Local account-to-account: each requested method with its named local currencies. */
+  local?: MerchantLocalMethodLine[];
+};
+
+export const MERCHANT_METHOD_DEFS: ReadonlyArray<{
+  id: MerchantMethodId;
+  label: string;
+  helper?: string;
+  currencyMode: "fiat" | "local" | "none";
+}> = [
+  { id: "cards", label: "Cards", currencyMode: "fiat" },
+  {
+    id: "ewallets",
+    label: "E-wallets (PayPal, Apple Pay, Google Pay)",
+    currencyMode: "fiat",
+  },
+  { id: "wire", label: "Wire transfers", currencyMode: "fiat" },
+  {
+    id: "local_a2a",
+    label: "Local account-to-account payments",
+    helper: "Name each local method and the actual currencies, for example THB, BRL or MXN.",
+    currencyMode: "local",
+  },
+  { id: "open_banking", label: "Open banking", currencyMode: "fiat" },
+  {
+    id: "crypto",
+    label: "Crypto payment",
+    helper: "Percentage only. Settlement assets and networks are collected in Settlement.",
+    currencyMode: "none",
+  },
+];
+
+export function methodDef(id: string) {
+  return MERCHANT_METHOD_DEFS.find((m) => m.id === id);
+}
+
+export function parseMethodRows(
+  values: Record<string, unknown> | string | null | undefined
+): MerchantMethodRow[] {
+  const raw =
+    typeof values === "string" || values == null ? values : (values[MERCHANT_METHODS_KEY] as unknown);
+  let list: unknown = raw;
+  if (typeof raw === "string") {
+    if (!raw.trim()) return [];
+    try {
+      list = JSON.parse(raw);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(list)) return [];
+  return (list as MerchantMethodRow[])
+    .filter((r) => r && methodDef(String(r.id)))
+    .map((r) => ({
+      id: r.id,
+      sharePercent: String(r.sharePercent ?? ""),
+      currencies: Array.isArray(r.currencies) ? r.currencies.map((c) => String(c).toUpperCase()) : [],
+      ...(Array.isArray(r.local)
+        ? {
+            local: r.local.map((l) => ({
+              id: String(l.id ?? ""),
+              name: String(l.name ?? ""),
+              currencies: Array.isArray(l.currencies) ? l.currencies.map((c) => String(c).toUpperCase()) : [],
+            })),
+          }
+        : {}),
+    }));
+}
+
+export function serializeMethodRows(rows: MerchantMethodRow[]): string {
+  return JSON.stringify(rows);
+}
+
+/* ─── MC06 history ───────────────────────────────────────────────────────── */
+
+export const MERCHANT_HISTORY_KEYS = {
+  status: "merchant-history-status",
+  months: "merchant-history-months",
+  lastMonth: "merchant-history-last-month",
+  unavailableAll: "merchant-cb-unavailable-all",
+  availableMonths: "merchant-history-available-months",
+  fraudMonth: "merchant-fraud-month",
+} as const;
+
+export const MERCHANT_RATIO_HELP = "A ratio of 0.5 means 0.5%.";
+export const MERCHANT_HISTORY_PROVIDE_NOTE =
+  "Could you provide this history to a financial institution if asked? No upload is requested at this stage.";
+export const MERCHANT_PCI_OPTIONAL_HELPER = "Optional, if known.";
+
+/** At most this many applicable completed months carry chargeback figures. */
+export const MERCHANT_MAX_CHARGEBACK_MONTHS = 6;
+
+/* ─── MC08 settlement ────────────────────────────────────────────────────── */
+
+export const MERCHANT_OWN_BANK_KEY = "merchant-own-bank-account";
+export const MERCHANT_OWN_BANK_QUESTION = "Does the applicant already have a bank account in its own legal name?";
+export const MERCHANT_OWN_BANK_BLOCK =
+  "The applicant must already have a bank account in its own legal name before this assessment can proceed.";
+export const MERCHANT_BANKING_SEPARATE = "Business bank accounts require a separate application.";
+export const MERCHANT_SETTLEMENT_OWN_ACCOUNT_STATEMENT = "Settlements can only go to the applicant’s own account.";
+
+export const MERCHANT_SETTLEMENT_KEYS = {
+  type: "merchant-settlement-type",
+  bothMode: "merchant-settlement-both-mode",
+  splitRequested: "merchant-settlement-split",
+  fiatPercent: "merchant-settlement-fiat-percent",
+  cryptoPairs: "merchant-settle-crypto-pairs",
+  walletReady: "merchant-settle-wallet-ready",
+} as const;
+
+export const MERCHANT_SETTLEMENT_BOTH_MODES = [
+  { value: "both_required", label: "Both required" },
+  { value: "either", label: "Either acceptable" },
+] as const;
+
+export const MERCHANT_CRYPTO_ASSETS = ["USDT", "USDC", "BTC", "ETH", "EURC"] as const;
+export const MERCHANT_CRYPTO_NETWORKS = [
+  "Ethereum",
+  "Tron",
+  "Solana",
+  "Bitcoin",
+  "Polygon",
+  "Arbitrum",
+  "Base",
+] as const;
+
+export function receiveRailKey(railId: string) {
+  return `merchant-receive-rail:${railId}`;
+}
+
+export function receiveNotSureKey(code: string) {
+  return `merchant-receive-not-sure:${code}`;
+}
+
+export function settleFiatCurrenciesKey() {
+  return "merchant-settle-other-currencies";
+}
+
+/* ─── MC09 / MC10 ownership, group and EU payment agent ──────────────────── */
+
+export const MERCHANT_UBO_KEYS = {
+  corporateShareholders: "merchant-corporate-shareholders",
+  ubos: "merchant-ubos",
+  roles: "merchant-governing-roles",
+} as const;
+
+export const MERCHANT_EU_AGENT_KEYS = {
+  question: "merchant-eu-subsidiary",
+  name: "merchant-eu-subsidiary-name",
+  country: "merchant-eu-subsidiary-country",
+  include: "merchant-eu-subsidiary-include",
+} as const;
+
+export const MERCHANT_EU_AGENT_QUESTION =
+  "Does the applicant have an EU subsidiary that could act as a payment agent for the parent company?";
+export const MERCHANT_EU_AGENT_NOTICE =
+  "Some providers may consider a merchant account for the EU subsidiary acting as payment agent for its parent company, subject to their eligibility criteria.";
+export const MERCHANT_EU_AGENT_INCLUDE_LABEL = "Include these options in my assessment.";
+
+export const MERCHANT_UBO_DIRECT_OPTIONS = ["Directly", "Indirectly"] as const;
+
+/* ─── MC11 exclusions ────────────────────────────────────────────────────── */
+
+export const MERCHANT_EXCLUSIONS_PROMPT =
+  "Add any financial institution that you do not want included in matching.";
+export const MERCHANT_NO_PROVIDER_MESSAGE = "We currently have no provider able to meet these requirements.";
+export const MERCHANT_INTRO_DISCLAIMER = "An introduction does not guarantee account approval.";

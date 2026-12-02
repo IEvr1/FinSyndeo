@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { createHmac, timingSafeEqual } from "crypto";
 import { eq } from "drizzle-orm";
 import { getDb, schema } from "@/lib/db";
+import { confirmPaidIntroduction } from "@/lib/services/basket";
 
 export async function POST(
   request: Request,
@@ -53,6 +54,14 @@ export async function POST(
       .update(schema.introductionRequests)
       .set({ paymentStatus: "verified" })
       .where(eq(schema.introductionRequests.id, payment.introductionRequestId));
+
+    // PB10/PB11: confirm the paid request (price re-checked against the quote) and start its 30-day clock.
+    // Idempotent: a repeated payment event cannot create a second slot or a second confirmation.
+    try {
+      await confirmPaidIntroduction(payment.introductionRequestId, payment.amountMinor);
+    } catch (e) {
+      return NextResponse.json({ error: (e as Error).message }, { status: 409 });
+    }
   }
 
   return NextResponse.json({ ok: true, idempotencyKey });

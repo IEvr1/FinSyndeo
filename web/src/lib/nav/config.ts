@@ -36,6 +36,7 @@ export const ADMIN_NAV: NavItem[] = [
   { href: "/admin", label: "Overview", group: "Daily operations" },
   { href: "/admin/cases", label: "Applicants & assessments", group: "Daily operations" },
   { href: "/admin/diligence", label: "Due diligence & client file", group: "Daily operations" },
+  { href: "/admin/corporate-review", label: "Corporate results release", group: "Daily operations" },
   { href: "/admin/providers", label: "Providers", group: "Providers and matching" },
   { href: "/admin/provider-terms", label: "Provider commercial terms", group: "Providers and matching" },
   { href: "/admin/matching", label: "Matching criteria", group: "Providers and matching" },

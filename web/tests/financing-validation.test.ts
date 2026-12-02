@@ -85,7 +85,7 @@ describe("financing validation branches", () => {
       13,
       {
         "finance-purpose": "working_capital",
-        "finance-stage": "In progress",
+        "finance-stage": "Early stage",
         "finance-revenue-status": "Pre-revenue / no revenue yet",
         "finance-report-currency": "EUR",
         "finance-audited": "No",
@@ -97,7 +97,7 @@ describe("financing validation branches", () => {
       13,
       {
         "finance-purpose": "working_capital",
-        "finance-stage": "In progress",
+        "finance-stage": "Early stage",
         "finance-revenue-status": "Pre-revenue / no revenue yet",
         "finance-report-currency": "EUR",
         "finance-audited": "Yes",
@@ -116,7 +116,7 @@ describe("financing validation branches", () => {
 
   it("FN01: unsupported entity type is blocked", () => {
     const result = validateFinancingFields(
-      1,
+      66,
       {
         "company-name": "Acme PLC",
         incorporation: "United Kingdom",
