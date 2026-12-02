@@ -28,4 +28,6 @@ export type ProviderDraftState = {
   documents: Array<Record<string, unknown>>;
   /** Country-exclusion policy version recorded with this draft. */
   exclusionPolicyVersion?: number;
+  /** Doc 07 migration marker: set once legacy answers have been mapped onto the PR model (see pr-model.ts). */
+  prVersion?: string;
 };

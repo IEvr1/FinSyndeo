@@ -131,6 +131,37 @@ export function ProviderApplyContent({ state, setState, onGoToStep }: Props) {
               required
               onChange={(v) => setState((s) => patchCore(s, "website", v))}
             />
+            <div className="flex flex-wrap gap-2 mt-2">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={async () => {
+                  const url = str(state.core.website);
+                  if (!url) return;
+                  try {
+                    const res = await fetch("/api/public/website-review", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ url }),
+                    });
+                    const data = await res.json();
+                    const r = data.review ?? data;
+                    setState((s) => {
+                      let next = s;
+                      if (r.legalName) next = patchCore(next, "legalName", r.legalName);
+                      if (r.tradingName) next = patchCore(next, "tradingName", r.tradingName);
+                      if (r.registrationNumber) next = patchCore(next, "registration", r.registrationNumber);
+                      return next;
+                    });
+                  } catch {
+                    /* Manual entry remains available (PR01 / G03). */
+                  }
+                }}
+              >
+                Retrieve institution details
+              </button>
+              <span className="hint">Or enter details manually below. Failed lookup never blocks Continue.</span>
+            </div>
             <FieldInput
               label="Year the institution began operating"
               type="number"

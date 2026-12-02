@@ -584,3 +584,120 @@ export const privacyDataRequests = pgTable("privacy_data_requests", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   resolvedAt: timestamp("resolved_at", { withTimezone: true }),
 });
+
+/**
+ * G04 — Corporate manual due diligence / results-release decisions.
+ * reviewState: under_review | more_info | keep_under_review | approved_release | unable_to_proceed
+ * Private Banking may use screening clearance separately (PB08); corporate routes require this gate.
+ */
+export const manualReviewDecisions = pgTable(
+  "manual_review_decisions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    applicationId: uuid("application_id")
+      .notNull()
+      .references(() => applications.id, { onDelete: "cascade" }),
+    revisionId: uuid("revision_id")
+      .notNull()
+      .references(() => assessmentRevisions.id, { onDelete: "cascade" }),
+    reviewState: text("review_state").notNull().default("under_review"),
+    rationale: text("rationale"),
+    privateNotes: text("private_notes"),
+    clarificationRequest: text("clarification_request"),
+    evidenceRefs: jsonb("evidence_refs").notNull().default([]),
+    reviewerUserId: uuid("reviewer_user_id"),
+    staffNotifiedAt: timestamp("staff_notified_at", { withTimezone: true }),
+    applicantNotifiedAt: timestamp("applicant_notified_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("manual_review_app_idx").on(t.applicationId),
+    uniqueIndex("manual_review_revision_idx").on(t.revisionId),
+  ]
+);
+
+/** G05 — Admin Word profile export metadata (authenticated expiring delivery). */
+export const profileExports = pgTable("profile_exports", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  applicationId: uuid("application_id")
+    .notNull()
+    .references(() => applications.id, { onDelete: "cascade" }),
+  revisionId: uuid("revision_id")
+    .notNull()
+    .references(() => assessmentRevisions.id, { onDelete: "cascade" }),
+  generatedByUserId: uuid("generated_by_user_id").notNull(),
+  fileName: text("file_name").notNull(),
+  contentHash: text("content_hash").notNull(),
+  storageKey: text("storage_key"),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  downloadedAt: timestamp("downloaded_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** G06 — Per-opportunity introduction allowance slots (independent 30-day renewal). */
+export const introductionOpportunitySlots = pgTable(
+  "introduction_opportunity_slots",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    clientId: uuid("client_id")
+      .notNull()
+      .references(() => canonicalClients.id, { onDelete: "cascade" }),
+    introductionRequestId: uuid("introduction_request_id").references(() => introductionRequests.id),
+    commercialClass: text("commercial_class").notNull(), // bank | non_bank | tools
+    amountMinor: integer("amount_minor").notNull().default(0),
+    entitlementType: text("entitlement_type").notNull(), // free | paid
+    consumedFreeNonBank: boolean("consumed_free_non_bank").notNull().default(false),
+    status: text("status").notNull().default("active"), // active | refunded | replaced | renewed
+    usedAt: timestamp("used_at", { withTimezone: true }).notNull().defaultNow(),
+    renewsAt: timestamp("renews_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("intro_slots_client_idx").on(t.clientId)]
+);
+
+/** PB02 - written client authority for a representative completing a Private Banking assessment. */
+export const representativeAuthorities = pgTable(
+  "representative_authorities",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    applicationId: uuid("application_id")
+      .notNull()
+      .references(() => applications.id, { onDelete: "cascade" }),
+    representativeUserId: uuid("representative_user_id").notNull(),
+    representativeName: text("representative_name").notNull(),
+    capacity: text("capacity").notNull(),
+    firm: text("firm"),
+    clientName: text("client_name").notNull(),
+    clientEmail: text("client_email").notNull(),
+    scope: text("scope").notNull(),
+    wordingVersion: text("wording_version").notNull(),
+    method: text("method").notNull(), // upload | link
+    status: text("status").notNull().default("pending"), // pending | accepted | declined | expired
+    tokenHash: text("token_hash"),
+    evidenceFileName: text("evidence_file_name"),
+    evidenceMimeType: text("evidence_mime_type"),
+    evidenceSha256: text("evidence_sha256"),
+    evidenceBase64: text("evidence_base64"),
+    decisionNote: text("decision_note"),
+    decidedByUserId: uuid("decided_by_user_id"),
+    // CB07A corporate route: private (PB02) | corporate.
+    route: text("route").notNull().default("private"),
+    representativeEmail: text("representative_email"),
+    subjectName: text("subject_name"),
+    subjectIdentifier: text("subject_identifier"),
+    subjectJurisdiction: text("subject_jurisdiction"),
+    signatureName: text("signature_name"),
+    signatureCapacity: text("signature_capacity"),
+    signatureSha256: text("signature_sha256"),
+    resendCount: integer("resend_count").notNull().default(0),
+    requestedAt: timestamp("requested_at", { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("rep_authority_app_idx").on(t.applicationId),
+    uniqueIndex("rep_authority_token_idx").on(t.tokenHash),
+  ]
+);

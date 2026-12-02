@@ -3,6 +3,7 @@ export type DictionaryRoute =
   | "merchant"
   | "both"
   | "financing"
+  | "crypto"
   | "individual"
   | "institution";
 

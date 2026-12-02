@@ -1,3 +1,6 @@
+import { FINANCE_STEP_LABELS } from "./financing-config";
+import { CO_STEP_EYEBROWS, CO_STEP_TITLES as CO_JOURNEY_TITLES } from "./correspondent-config";
+import { CRYPTO_STEP_EYEBROWS, CRYPTO_STEP_LABELS } from "./crypto-config";
 import { LE_BANK_STEP_EYEBROWS, LE_BANK_STEP_LABELS } from "./legal-entity-bank-config";
 
 export const STEP_LABELS: Record<number, string> = {
@@ -15,11 +18,13 @@ export const STEP_LABELS: Record<number, string> = {
   12: "Financing need",
   13: "Business and project",
   14: "Financing and security",
+  19: "Quick Check",
   20: "Personal details",
-  21: "Your private banking needs",
-  22: "Your background & funding",
-  23: "Expected account activity",
-  24: "Contact",
+  21: "Banking needs and existing relationships",
+  22: "Background",
+  23: "Initial funding and transfers",
+  24: "Main contact and authority",
+  25: "FX and crypto activity",
   30: "Institution profile",
   31: "Underlying clients",
   32: "Services & flows",
@@ -28,32 +33,24 @@ export const STEP_LABELS: Record<number, string> = {
   40: "Your assessment summary",
 };
 
+/** MC01: Merchant acquiring order. Pages 3, 5 and 10 are retired; 61-63 are merchant-only pages. */
 const MERCHANT_STEP_TITLES: Record<number, string> = {
-  1: "Entity details",
+  1: "Applicant type",
+  61: "Quick Check",
+  62: "Contact and authority",
+  63: "Entity details",
   2: "Business activity",
-  3: "Bank account requirements",
-  4: "Ownership and control",
-  5: "Contact and onboarding",
   7: "Payment channels and integration",
-  8: "Customer markets and processing volumes",
+  8: "Customer markets and payment methods",
   9: "Processing history",
-  10: "Pricing and additional requirements",
   11: "Settlement",
-  40: "Your assessment summary",
+  4: "Ownership and control",
+  40: "Review and exclusions",
 };
 
 const ENTITY_STEP_TITLE = "Entity details";
-const CO_STEP_TITLES: Record<number, string> = {
-  1: "Company and institution identity",
-  30: "Institution profile",
-  31: "Underlying clients and access",
-  32: "Services and flows",
-  33: "Compliance",
-  39: "Existing correspondent and payment relationships",
-  4: "Ownership and control",
-  5: "Contact and onboarding",
-  40: "Your assessment summary",
-};
+/** CR: correspondent journey naming (page 5 Contact and onboarding is retired for this route). */
+const CO_STEP_TITLES: Record<number, string> = { 1: "Applicant type", ...CO_JOURNEY_TITLES };
 
 export function stepTitleForRoute(
   step: number,
@@ -64,6 +61,16 @@ export function stepTitleForRoute(
   // LE01: Legal entity → Business bank account journey naming.
   if (applicantKind === "company" && accountType === "bank" && LE_BANK_STEP_LABELS[step]) {
     return LE_BANK_STEP_LABELS[step];
+  }
+  // FN00-FN13: Financing journey naming (page ids 64-66 are financing-only).
+  if (applicantKind === "company" && accountType === "financing") {
+    if (step === 1) return "Applicant type";
+    if (FINANCE_STEP_LABELS[step]) return FINANCE_STEP_LABELS[step];
+  }
+  // CW01-CW08: Digital / Crypto Wallet journey naming (page ids 80-88 are crypto-only).
+  if (applicantKind === "company" && accountType === "crypto") {
+    if (step === 1) return "Applicant type";
+    if (CRYPTO_STEP_LABELS[step]) return CRYPTO_STEP_LABELS[step];
   }
   // MC01 / MB01: merchant and combined journey naming.
   if (
@@ -91,9 +98,18 @@ export function stepTitleForRoute(
 export const STEP_EYEBROWS: Record<number, string> = {
   0: "START",
   1: "STEP 1 · APPLICANT TYPE",
+  19: "PRIVATE BANKING · QUICK CHECK",
   20: "PRIVATE BANKING",
   24: "PRIVATE BANKING",
+  61: "MERCHANT ACQUIRING · QUICK CHECK",
+  62: "MERCHANT ACQUIRING",
+  63: "LEGAL ENTITY · MERCHANT ACQUIRING",
+  64: "FINANCING · QUICK CHECK",
+  65: "FINANCING",
+  66: "LEGAL ENTITY · FINANCING",
   30: "FINANCIAL INSTITUTION",
+  ...CO_STEP_EYEBROWS,
+  ...CRYPTO_STEP_EYEBROWS,
   40: "REVIEW",
 };
 

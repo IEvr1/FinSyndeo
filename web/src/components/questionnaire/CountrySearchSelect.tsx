@@ -2,6 +2,11 @@
 
 import { useMemo, useRef, useState, useEffect } from "react";
 import countries from "@/data/countries.json";
+import {
+  getOpenCountryPicker,
+  setOpenCountryPicker,
+  subscribeOpenCountryPicker,
+} from "./country-picker-registry";
 
 type Props = {
   id: string;
@@ -22,13 +27,42 @@ export function CountrySearchSelect({ id, label, value, onChange, required }: Pr
     return countries.filter((c) => c.toLowerCase().includes(q)).slice(0, 80);
   }, [search]);
 
+  function close() {
+    setOpen(false);
+    setSearch("");
+    if (getOpenCountryPicker() === id) setOpenCountryPicker(null);
+  }
+
+  // Only one selector is open at a time.
+  useEffect(() => {
+    return subscribeOpenCountryPicker((peerId) => {
+      if (peerId !== id) setOpen(false);
+    });
+  }, [id]);
+
   useEffect(() => {
     function onDoc(e: MouseEvent) {
-      if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
+      if (!rootRef.current?.contains(e.target as Node)) {
+        setOpen(false);
+        setSearch("");
+        if (getOpenCountryPicker() === id) setOpenCountryPicker(null);
+      }
+    }
+    // Escape closes the open list and keeps the selection (CB01.3).
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape" && open) {
+        setOpen(false);
+        setSearch("");
+        if (getOpenCountryPicker() === id) setOpenCountryPicker(null);
+      }
     }
     document.addEventListener("mousedown", onDoc);
-    return () => document.removeEventListener("mousedown", onDoc);
-  }, []);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDoc);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [id, open]);
 
   return (
     <div className="field country-search" ref={rootRef}>
@@ -48,10 +82,20 @@ export function CountrySearchSelect({ id, label, value, onChange, required }: Pr
         type="search"
         placeholder="Search countries…"
         value={open ? search : value || search}
-        onFocus={() => setOpen(true)}
+        onFocus={() => {
+          setOpenCountryPicker(id);
+          setOpen(true);
+        }}
         onChange={(e) => {
           setSearch(e.target.value);
+          setOpenCountryPicker(id);
           setOpen(true);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Escape" && open) {
+            e.stopPropagation();
+            close();
+          }
         }}
         aria-expanded={open}
         aria-controls={`${id}-list`}
@@ -67,8 +111,7 @@ export function CountrySearchSelect({ id, label, value, onChange, required }: Pr
                 aria-selected={value === country}
                 onClick={() => {
                   onChange(country);
-                  setSearch("");
-                  setOpen(false);
+                  close();
                 }}
               >
                 {country}

@@ -17,6 +17,7 @@ export async function enqueueEmail(params: {
   vars: Record<string, string>;
   revisionId?: string;
   bodyOverride?: string;
+  subjectOverride?: string;
 }) {
   const db = getDb();
   const gate = gateEmail();
@@ -33,6 +34,7 @@ export async function enqueueEmail(params: {
         vars: params.vars,
         templateVersion: EMAIL_TEMPLATE_VERSION,
         bodyOverride: params.bodyOverride,
+        subjectOverride: params.subjectOverride,
       },
       state: gate.ready ? "pending" : "blocked",
       lastError: gate.reason,
@@ -59,10 +61,11 @@ export async function processOutboxBatch(limit = 20) {
     const payload = event.payload as {
       vars: Record<string, string>;
       bodyOverride?: string;
+      subjectOverride?: string;
     };
     const templateId = event.templateId as TemplateId;
     const html = renderEmailHtml(templateId, payload.vars, payload.bodyOverride);
-    const subject = renderSubject(templateId, payload.vars);
+    const subject = payload.subjectOverride ?? renderSubject(templateId, payload.vars);
     const result = await sendEmail({
       to: event.toAddresses as string[],
       cc: (event.ccAddresses as string[]) ?? undefined,

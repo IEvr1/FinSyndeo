@@ -2,58 +2,45 @@ import { criteria } from "@/lib/matching";
 import { APPLICANT_ONBOARDING_METHODS, onboardingStorageKey } from "@/lib/onboarding-methods";
 import type { CountryPickers, QuestionnaireValues } from "./types";
 import { apiRouteFromValues, isLegalEntityBankFlow, isPersonalFlow } from "./flows";
-import {
-  financePurposeFromValue,
-  financePurposeKey,
-} from "./financing-config";
-import { deriveAverage, parseMarkets } from "./merchant-config";
-import {
-  CO_ACCOUNT_STRUCTURES,
-  CO_CLIENT_TYPES,
-  CO_CURRENCIES,
-  CO_INSTITUTION_CATEGORIES,
-  CO_PAYMENT_ROUTES,
-  CO_REGIONS,
-  CO_SERVICES,
-  coClientTypeKey,
-  coCurrKey,
-  coCurrLevelKey,
-  coRailKey,
-  coRegionKey,
-  coStructKey,
-  coSvcKey,
-  flowCountriesKey,
-  flowKey,
-  parseJsonList,
-  type CoCorporateShareholder,
-  type CoExistingProvider,
-  type CoUbo,
-  websiteUnavailableKey,
-} from "./correspondent-config";
+import { applyFinancing, financingReviewParties } from "./financing-typed";
+import { applyMerchant, merchantReviewParties } from "./merchant-typed";
+import { applyCorrespondent, correspondentReviewParties } from "./correspondent-typed";
+import { applyCrypto, cryptoReviewParties } from "./crypto-typed";
 import {
   PB_BASELINE_ACCOUNT,
-  PB_CURRENCIES,
+  PB_CRYPTO_REASONS,
+  PB_FX_REASONS,
   PB_INCOMING_PURPOSES,
   PB_OUTGOING_PURPOSES,
   PB_PAYMENT_ROUTES,
   PB_SERVICES,
   PB_WEALTH_SOURCES,
-  currKey,
   currLevelKey,
+  cxReasonKey,
+  fxReasonKey,
   inAmountKey,
   inCountKey,
   inPurposeKey,
+  inStateKey,
   outAmountKey,
   outCountKey,
   outPurposeKey,
+  outStateKey,
   railKey,
   svcKey,
   svcLevelKey,
   wealthKey,
 } from "./private-banking-config";
-import { activeCorrespondentBranch } from "./validate-correspondent";
-import { applyLegalEntityBank } from "./legal-entity-bank-typed";
-import { activeAuditedYears, activeFinanceFacilities } from "./validate-financing";
+import {
+  PB_EXCLUSIONS_PICKER,
+  PB_SCOPE_COUNTRIES_PICKER,
+  PB_SCOPE_TYPES_PICKER,
+  parseFxRows,
+  pbFxApplies,
+  pbIsMulticurrency,
+  pbSelectedCurrencies,
+} from "./pb-helpers";
+import { applyLegalEntityBank, onboardingFromRemotePreference } from "./legal-entity-bank-typed";
 
 const C = criteria as {
   version: string;
@@ -135,6 +122,8 @@ export function buildTypedData(values: QuestionnaireValues, pickers: CountryPick
         ? {
             name: v(values, "pb-name"),
             surname: v(values, "pb-surname"),
+            dateOfBirth: v(values, "pb-dob") || null,
+            email: v(values, "pb-email") || null,
             nationalities: expandPicker(pickers, "pb-nationality"),
             residence: v(values, "pb-residence"),
             taxResidence: expandPicker(pickers, "pb-tax"),
@@ -167,7 +156,18 @@ export function buildTypedData(values: QuestionnaireValues, pickers: CountryPick
     counterparties: [],
     context: {
       contact: personal
-        ? { name: v(values, "pb-name"), email: v(values, "pb-email") }
+        ? {
+            // PB02: the main contact is the person completing the assessment (self or representative).
+            name: v(values, "pb-contact-name") || [v(values, "pb-name"), v(values, "pb-surname")].filter(Boolean).join(" "),
+            email: v(values, "pb-contact-email") || v(values, "pb-email"),
+            capacity:
+              v(values, "pb-who") === "representative"
+                ? v(values, "pb-rep-capacity") === "Other"
+                  ? v(values, "pb-rep-capacity-other")
+                  : v(values, "pb-rep-capacity")
+                : "self",
+            authority: v(values, "pb-who") === "representative" ? v(values, "pb-authority-status") === "accepted" : null,
+          }
         : {
             name: v(values, "contact-name"),
             email: v(values, "contact-email"),
@@ -212,66 +212,8 @@ export function buildTypedData(values: QuestionnaireValues, pickers: CountryPick
   }
 
   if (["merchant", "both"].includes(route)) {
-    const labels: string[] = [];
-    if (bool(values, "online") || bool(values, "merchant-channel:online")) {
-      labels.push("Online card payments");
-    }
-    if (bool(values, "pos") || bool(values, "merchant-channel:pos")) {
-      labels.push("In-person card payments / POS");
-    }
-    const markets = parseMarkets(values);
-    const settleCurrencies = ["EUR", "GBP", "USD"].filter(
-      (c) => bool(values, `merchant-settle-curr:${c}`) || bool(values, `settle:${c}`)
-    );
-    const processingCurrencies = Array.from(
-      new Set(
-        markets.flatMap((m) =>
-          m.methods.flatMap((method) =>
-            method.currencies.map((c) => c.currency).filter(Boolean)
-          )
-        )
-      )
-    );
-    (base.requirements as Record<string, unknown>).merchant = {
-      capabilities: cap("merchant", labels),
-      salesModel: v(values, "sales-role"),
-      markets,
-      cardCountries: markets
-        .filter((m) => m.kind === "country")
-        .map((m) => m.name)
-        .filter(Boolean),
-      chargeCurrencies: curr("merchant.charge", processingCurrencies, ""),
-      settlementCurrencies: curr("merchant.settlement", settleCurrencies, ""),
-      settlementType: v(values, "merchant-settlement-type"),
-      historyStatus: v(values, "merchant-history-status") || v(values, "history"),
-      historyMonths: n(values, "history-months") || n(values, "merchant-history-months"),
-      statementAvailability: v(values, "merchant-statement-availability"),
-      gateway: v(values, "gateway") || v(values, "merchant-gateway"),
-      gatewayKeep: v(values, "merchant-gateway-keep"),
-      platform: v(values, "platform") || v(values, "merchant-platform"),
-      fulfilment: v(values, "merchant-fulfilment"),
-      targetRate: v(values, "merchant-target-rate"),
-      // MC11: average is derived from comparable value/count only — no max/typical ticket inputs.
-      derivedAverages: markets.flatMap((m) =>
-        m.methods.flatMap((method) =>
-          method.currencies
-            .map((c) => ({
-              market: m.name,
-              method: method.method,
-              currency: c.currency,
-              average: deriveAverage(c.monthlyValue, c.monthlyCount),
-            }))
-            .filter((row) => row.average != null)
-        )
-      ),
-      settlement: {
-        exists: v(values, "merchant-receiving-account") || v(values, "settlement"),
-        ownNameAcknowledged: bool(values, "merchant-own-name-ack"),
-        currencies: settleCurrencies,
-        requestedBank: route === "both" || v(values, "find-bank") === "Yes",
-        bankEntry: v(values, "bank-entry"),
-      },
-    };
+    // Doc 03 (MC01-MC13): active answers only; see merchant-typed.ts.
+    applyMerchant(base, values, pickers, { cap, curr, req });
   }
 
   if (route === "individual") {
@@ -289,7 +231,9 @@ export function buildTypedData(values: QuestionnaireValues, pickers: CountryPick
         return [req(`private.capability.${capId}`, capId, level as "essential" | "preferred")];
       });
 
-    const currencySelection = PB_CURRENCIES.filter((c) => bool(values, currKey(c)));
+    // PB04 / G01: actual ISO currencies only. Multicurrency is a holding arrangement, never a currency code.
+    const currencySelection = pbSelectedCurrencies(values, pickers);
+    const multicurrency = pbIsMulticurrency(values);
     const currencyReqs = currencySelection.map((code) =>
       req(
         `private.currency.${code}`,
@@ -297,72 +241,138 @@ export function buildTypedData(values: QuestionnaireValues, pickers: CountryPick
         v(values, currLevelKey(code)) === "required" ? "essential" : "preferred"
       )
     );
-    const rails = PB_PAYMENT_ROUTES.filter((r) => bool(values, railKey(r.id))).map((r) => ({
+    const rails = PB_PAYMENT_ROUTES.filter(
+      (r) => bool(values, railKey(r.id)) && currencySelection.includes(r.currency)
+    ).map((r) => ({
       id: r.id,
       currency: r.currency,
       label: r.label,
       priority: v(values, currLevelKey(r.currency)) === "required" ? "essential" : "preferred",
     }));
 
+    const langRaw = v(values, "pb-language");
     const lang =
-      v(values, "pb-language") === "Other"
-        ? v(values, "pb-language-other")
-        : v(values, "pb-language");
+      langRaw === "Other" ? v(values, "pb-language-other") : langRaw === "No preference" ? "" : langRaw;
 
-    const incomingInactive = bool(values, "pb-incoming-none");
-    const outgoingInactive = bool(values, "pb-outgoing-none");
-    const regular = v(values, "pb-regular-transfers");
+    // PB05: per-currency, per-direction activity. Unknown and zero stay distinct states.
+    const monthlyByCurrency = currencySelection.map((code) => {
+      const dirOf = (dir: "in" | "out") => {
+        const state = v(values, dir === "in" ? inStateKey(code) : outStateKey(code)) || "unknown";
+        if (state !== "expected") return { state, countBand: null, amountBand: null };
+        return {
+          state,
+          countBand: v(values, dir === "in" ? inCountKey(code) : outCountKey(code)) || null,
+          amountBand: v(values, dir === "in" ? inAmountKey(code) : outAmountKey(code)) || null,
+        };
+      };
+      return { currency: code, incoming: dirOf("in"), outgoing: dirOf("out") };
+    });
+    const incomingActive = monthlyByCurrency.some((m) => m.incoming.state === "expected");
+    const outgoingActive = monthlyByCurrency.some((m) => m.outgoing.state === "expected");
+    const allStates = monthlyByCurrency.flatMap((m) => [m.incoming.state, m.outgoing.state]);
+    const regular = incomingActive || outgoingActive ? "Yes" : allStates.length && allStates.every((s) => s === "none") ? "No" : "Not yet known";
 
-    const monthlyByCurrency = currencySelection.map((code) => ({
-      currency: code,
-      incoming:
-        regular === "Yes" && !incomingInactive
-          ? { countBand: v(values, inCountKey(code)), amountBand: v(values, inAmountKey(code)) }
-          : null,
-      outgoing:
-        regular === "Yes" && !outgoingInactive
-          ? { countBand: v(values, outCountKey(code)), amountBand: v(values, outAmountKey(code)) }
-          : null,
-    }));
+    const fundMethod = v(values, "pb-fund-method");
+    const fundOwn = fundMethod === "bank_transfer" ? v(values, "pb-own-funds") : "";
+    const fxApplies = pbFxApplies(values, pickers);
+    const fxAnswer = fxApplies ? v(values, "pb-fx") : "";
+    const fxRows =
+      fxAnswer === "Yes"
+        ? parseFxRows(values).filter(
+            (r) => currencySelection.includes(r.source) && currencySelection.includes(r.target)
+          )
+        : [];
+    const cxAnswer = v(values, "pb-cx");
 
     (base.requirements as Record<string, unknown>).private = {
       capabilities: [...baselineCap, ...extraCapabilities],
       accountImplicit: true,
       otherCapability: v(values, "pb-needs-text"),
       additionalNotes: v(values, "pb-needs-extra"),
-      currencies: currencyReqs.length ? currencyReqs : curr("private", currencySelection),
+      currencies: currencyReqs,
+      multicurrency: multicurrency ? { requested: true, balances: currencySelection } : { requested: false, balances: [] },
       paymentMethods: rails,
-      assets: parseAssetRange(v(values, "pb-assets")),
+      // PB04: Approximate liquid assets removed. Provider liquid minimums become clarification cases (PB09).
+      assets: null,
       placement: n(values, "pb-transfer"),
       placementCurrency: "EUR",
-      language: lang ? req("private.language", lang, v(values, "pb-language-level") === "required" ? "essential" : "preferred") : null,
+      reportCurrency: "EUR",
+      placementBand: v(values, "pb-placement-band") || null,
+      investment: n(values, "pb-investment"),
+      investmentCurrency: "EUR",
+      language: lang
+        ? req("private.language", lang, v(values, "pb-language-level") === "required" ? "essential" : "preferred")
+        : null,
       wealthSources: PB_WEALTH_SOURCES.filter((s) => bool(values, wealthKey(s.id))).map((s) => C.source(s.label)),
       // Proposed source-of-funds removed (PB04); keep empty so matching treats as unknown/conditional.
       fundSources: [],
-      ownFunds: v(values, "pb-own-funds"),
+      fundingMethod: fundMethod || null,
+      ownFunds: fundOwn,
+      cryptoFunding:
+        fundMethod === "crypto_wallet"
+          ? {
+              origin: v(values, "pb-crypto-origin"),
+              platform: v(values, "pb-crypto-origin") === "exchange" ? v(values, "pb-crypto-platform") : null,
+              conversion: v(values, "pb-crypto-conversion"),
+              fiatCurrency: v(values, "pb-crypto-conversion") === "fiat" ? v(values, "pb-crypto-fiat-currency") : null,
+              conversionProvider:
+                v(values, "pb-crypto-conversion") === "fiat" ? v(values, "pb-crypto-conversion-provider") || null : null,
+              asset: v(values, "pb-crypto-conversion") === "direct" ? v(values, "pb-crypto-asset") : null,
+              network: v(values, "pb-crypto-conversion") === "direct" ? v(values, "pb-crypto-network") : null,
+            }
+          : null,
       fundOrigin: expandPicker(pickers, "pb-origin-country"),
-      incoming: regular === "Yes" && !incomingInactive ? expandPicker(pickers, "pb-incoming") : [],
-      outgoing: regular === "Yes" && !outgoingInactive ? expandPicker(pickers, "pb-outgoing") : [],
+      incoming: incomingActive ? expandPicker(pickers, "pb-incoming") : [],
+      outgoing: outgoingActive ? expandPicker(pickers, "pb-outgoing") : [],
       regularTransfers: regular,
-      incomingInactive: regular === "Yes" ? incomingInactive : null,
-      outgoingInactive: regular === "Yes" ? outgoingInactive : null,
-      incomingPurposes:
-        regular === "Yes" && !incomingInactive
-          ? PB_INCOMING_PURPOSES.filter((p) => bool(values, inPurposeKey(p.id))).map((p) => p.id)
-          : [],
-      incomingPurposeOther: v(values, "pb-in-purpose-other"),
-      outgoingPurposes:
-        regular === "Yes" && !outgoingInactive
-          ? PB_OUTGOING_PURPOSES.filter((p) => bool(values, outPurposeKey(p.id))).map((p) => p.id)
-          : [],
-      outgoingPurposeOther: v(values, "pb-out-purpose-other"),
+      incomingInactive: incomingActive ? false : allStates.length ? true : null,
+      outgoingInactive: outgoingActive ? false : allStates.length ? true : null,
+      incomingPurposes: incomingActive
+        ? PB_INCOMING_PURPOSES.filter((p) => bool(values, inPurposeKey(p.id))).map((p) => p.id)
+        : [],
+      incomingPurposeOther: incomingActive ? v(values, "pb-in-purpose-other") : "",
+      outgoingPurposes: outgoingActive
+        ? PB_OUTGOING_PURPOSES.filter((p) => bool(values, outPurposeKey(p.id))).map((p) => p.id)
+        : [],
+      outgoingPurposeOther: outgoingActive ? v(values, "pb-out-purpose-other") : "",
       monthlyByCurrency,
+      fx: {
+        applies: fxApplies,
+        answer: fxAnswer || null,
+        pairs: fxRows.map((r) => ({
+          source: r.source,
+          target: r.target,
+          monthlyVolume: Number(r.volume),
+          countBand: r.count,
+        })),
+        reasons:
+          fxAnswer === "Yes" ? PB_FX_REASONS.filter((r) => bool(values, fxReasonKey(r.id))).map((r) => r.id) : [],
+        reasonOther: fxAnswer === "Yes" ? v(values, "pb-fx-reason-other") : "",
+        notes: fxAnswer === "Yes" ? v(values, "pb-fx-notes") : "",
+      },
+      cryptoOut:
+        cxAnswer === "Yes"
+          ? {
+              answer: "Yes",
+              fiatCurrency: v(values, "pb-cx-fiat"),
+              asset: v(values, "pb-cx-asset"),
+              network: v(values, "pb-cx-network") || null,
+              destination: v(values, "pb-cx-destination"),
+              platform: v(values, "pb-cx-destination") === "exchange" ? v(values, "pb-cx-platform") : null,
+              monthlyFiatAmount: n(values, "pb-cx-amount"),
+              countBand: v(values, "pb-cx-count"),
+              reasons: PB_CRYPTO_REASONS.filter((r) => bool(values, cxReasonKey(r.id))).map((r) => r.id),
+              reasonOther: v(values, "pb-cx-reason-other"),
+              ownWalletConfirmed: bool(values, "pb-cx-own-wallet"),
+            }
+          : { answer: cxAnswer || null },
       occupation: v(values, "pb-occupation"),
       background: v(values, "pb-career"),
+      backgroundExtra: v(values, "pb-background-extra"),
       linkedIn: v(values, "pb-linkedin"),
-      existingRelationship: v(values, "pb-current-bank"),
+      existingRelationships: pickers["pb-current-banks"] ?? [],
       thirdPartyFunding:
-        v(values, "pb-own-funds") === "No"
+        fundOwn === "No"
           ? {
               name: v(values, "pb-third-party-name") || null,
               relationship: v(values, "pb-third-party-relationship"),
@@ -371,216 +381,43 @@ export function buildTypedData(values: QuestionnaireValues, pickers: CountryPick
             }
           : null,
     };
+
+    // PB01 / PB07: search scope and institution exclusions travel with the typed record (server applies them).
+    base.searchScope = {
+      types: pickers[PB_SCOPE_TYPES_PICKER] ?? [],
+      countries: pickers[PB_SCOPE_COUNTRIES_PICKER] ?? [],
+    };
+    base.exclusions = pickers[PB_EXCLUSIONS_PICKER] ?? [];
+    base.quickCheck = {
+      placementBand: v(values, "pb-placement-band") || null,
+      runAt: v(values, "pb-qc-run-at") || null,
+      savedAt: v(values, "pb-qc-saved-at") || null,
+    };
+    base.representative =
+      v(values, "pb-who") === "representative"
+        ? {
+            clientName: v(values, "pb-client-name"),
+            clientEmail: v(values, "pb-client-email"),
+            capacity:
+              v(values, "pb-rep-capacity") === "Other" ? v(values, "pb-rep-capacity-other") : v(values, "pb-rep-capacity"),
+            firm: v(values, "pb-rep-firm") || null,
+          }
+        : null;
   }
 
   if (route === "financing") {
-    const purposeMeta = financePurposeFromValue(v(values, "finance-purpose"));
-    const purposeKey = purposeMeta?.key ?? financePurposeKey(v(values, "finance-purpose"));
-    const purposeLabel = purposeMeta?.label ?? v(values, "finance-purpose");
-    const existingFinancing = v(values, "finance-existing") === "Yes";
-    const securityYes = v(values, "finance-security") === "Yes";
-    const termUnknown = values["finance-term-unknown"] === true;
-    const facilities = activeFinanceFacilities(values);
-    const auditedYears = activeAuditedYears(values);
-    const matchLabels = [purposeLabel];
-    if (purposeKey === "maritime_vessel_finance") {
-      matchLabels.push("Maritime / vessel finance", "Shipping finance");
-    }
-    (base.requirements as Record<string, unknown>).finance = {
-      capabilities: cap("finance", matchLabels),
-      otherCapability: purposeKey === "other" ? v(values, "finance-other-text") : null,
-      currencies: [req("finance.currency." + v(values, "finance-currency"), v(values, "finance-currency"))],
-      amount: n(values, "finance-amount"),
-      purpose: purposeKey,
-      purposeLabel,
-      useOfFunds: v(values, "finance-use"),
-      stage: v(values, "finance-stage"),
-      projectCountry: v(values, "finance-project-country") || null,
-      vesselDetails:
-        purposeKey === "maritime_vessel_finance" ? v(values, "finance-vessel-details") || null : null,
-      termYears: termUnknown ? null : n(values, "finance-term"),
-      termUnknown,
-      timeline: v(values, "finance-timeline"),
-      requiredDate:
-        v(values, "finance-timeline") === "specific_date" ? v(values, "finance-date") || null : null,
-      revenueStatus: v(values, "finance-revenue-status") || null,
-      reportingCurrency: v(values, "finance-report-currency") || null,
-      revenue: n(values, "finance-revenue"),
-      revenueYear: v(values, "finance-revenue-year") || null,
-      profit: n(values, "finance-profit"),
-      auditedAvailability: v(values, "finance-audited") || null,
-      auditedYears,
-      latestAuditedYear: auditedYears.length ? Math.max(...auditedYears) : null,
-      existingFinancing,
-      facilities: existingFinancing ? facilities : [],
-      refinanceTargets:
-        purposeKey === "refinancing" && existingFinancing ? v(values, "finance-refinance") || null : null,
-      securityAvailable: securityYes,
-      security: securityYes
-        ? {
-            details: v(values, "finance-security-details"),
-            value: n(values, "finance-security-value"),
-            currency: v(values, "finance-security-currency") || null,
-            pledged: v(values, "finance-pledged") || null,
-          }
-        : null,
-      websiteStatus: v(values, "finance-website-status") || null,
-      website: v(values, "finance-website-status") === "available" ? v(values, "website") || null : null,
-      // FN12/FN13: never export cross-service prefs or onboarding methods for financing
-      onboardingMethods: [],
-      groupCompanyCrossService: null,
-      uboPersonalAccount: null,
-    };
-    // Strip any inherited onboarding from shared attach below for this route.
-    (base as { financingExcludesOnboarding?: boolean }).financingExcludesOnboarding = true;
+    // Doc 05 (FN00-FN18): active answers only; see financing-typed.ts.
+    applyFinancing(base, values, pickers, { cap, req });
   }
 
   if (route === "institution") {
-    const branch = activeCorrespondentBranch(values);
-    const catLabel =
-      CO_INSTITUTION_CATEGORIES.find((c) => c.id === branch.category)?.label ?? branch.category;
-    const selectedServices = branch.selectedServices.map((s) => s.matchLabel);
-    const currencyReqs = branch.selectedCurrencies.map((code) =>
-      req(
-        `correspondent.currency.${code}`,
-        code,
-        v(values, coCurrLevelKey(code)) === "required" ? "essential" : "preferred"
-      )
-    );
-    const rails = CO_PAYMENT_ROUTES.filter((r) => bool(values, coRailKey(r.id))).map((r) => ({
-      id: r.id,
-      currency: r.currency,
-      label: r.label,
-      level: v(values, coCurrLevelKey(r.currency)) === "required" ? "essential" : "preferred",
-    }));
-    const structures = CO_ACCOUNT_STRUCTURES.filter((s) => bool(values, coStructKey(s.id))).map(
-      (s) => s.id
-    );
-    const regions = CO_REGIONS.filter((r) => bool(values, coRegionKey(r))).map((r) => r);
-    const clientTypes = CO_CLIENT_TYPES.filter((t) => bool(values, coClientTypeKey(t.id))).map(
-      (t) => t.label
-    );
+    // CR00-CR11: active correspondent answers only (see correspondent-typed.ts).
+    applyCorrespondent(base, values, pickers);
+  }
 
-    function schedule(scope: "operating" | "client", code: string) {
-      const buildDir = (dir: "in" | "out") => ({
-        amount: v(values, flowKey(scope, code, dir, "amount")) || null,
-        count: v(values, flowKey(scope, code, dir, "count")) || null,
-        purpose: v(values, flowKey(scope, code, dir, "purpose")) || null,
-        countries: expandPicker(pickers, flowCountriesKey(scope, code, dir)),
-      });
-      return { currency: code, incoming: buildDir("in"), outgoing: buildDir("out") };
-    }
-
-    const operatingSchedules = branch.selectedCurrencies.map((c) => schedule("operating", c));
-    const clientSchedules = branch.clientFunds
-      ? branch.selectedCurrencies.map((c) => schedule("client", c))
-      : [];
-
-    const ubos = parseJsonList<CoUbo>(values["co-ubos"]).map((u) => ({
-      ownershipPct: Number(u.ownership) || null,
-      nationalities: pickers[`co-ubo-nat-${u.id}`] ?? u.nationalities ?? [],
-      residence: u.residence || null,
-    }));
-    const corporateShareholders = branch.corporateYes
-      ? parseJsonList<CoCorporateShareholder>(values["co-corporate-shareholders"]).map((c) => ({
-          jurisdiction: c.jurisdiction || null,
-          shareholdingPct: Number(c.shareholding) || null,
-        }))
-      : [];
-    const existingProviders = parseJsonList<CoExistingProvider>(values["co-existing-providers"])
-      .filter((p) => p.name || p.country || p.status)
-      .map((p) => ({ name: p.name || null, country: p.country || null, status: p.status || null }));
-
-    (base.applicant as Record<string, unknown>).website =
-      values[websiteUnavailableKey()] === true ? null : v(values, "fi-website") || null;
-    (base.applicant as Record<string, unknown>).websiteUnavailable =
-      values[websiteUnavailableKey()] === true
-        ? { reason: v(values, "co-website-reason") || null }
-        : null;
-    (base.applicant as Record<string, unknown>).shareholders = corporateShareholders;
-    (base.applicant as Record<string, unknown>).persons = ubos.map((u, i) => ({
-      id: `ubo-${i + 1}`,
-      roles: ["beneficial_owner"],
-      ownershipPct: u.ownershipPct,
-      nationalities: u.nationalities,
-      residence: u.residence,
-    }));
-    (base.applicant as Record<string, unknown>).group = {
-      member: branch.groupYes,
-      name: branch.groupYes ? v(values, "group-name") || null : null,
-      sameInstitution: v(values, "group-same-institution") || null,
-      uboPersonalAccount: v(values, "group-ubo-personal") || null,
-    };
-
-    (base.requirements as Record<string, unknown>).correspondent = {
-      institutionCategory: branch.category || null,
-      institutionCategoryLabel: catLabel || null,
-      /** Matching criterion institution.type — same as category label. */
-      type: catLabel || null,
-      capabilities: selectedServices.map((label) => {
-        const svc = CO_SERVICES.find((s) => s.matchLabel === label);
-        return req(`correspondent.capability.${svc?.id ?? label}`, svc?.id ?? label, "essential");
-      }),
-      otherCapability: bool(values, coSvcKey("other")) ? v(values, "co-svc-other-text") : null,
-      currencies: currencyReqs,
-      rails,
-      accountStructures: structures,
-      operatingAccount: true,
-      clientFundsAccount: branch.clientFunds,
-      status: v(values, "fi-status"),
-      authority: v(values, "fi-regulatory"),
-      permission: v(values, "fi-reference"),
-      permittedActivities: v(values, "fi-permitted") || null,
-      registerLink: v(values, "fi-register-link") || null,
-      operatingModel: v(values, "fi-activities") || null,
-      underlyingTypes: clientTypes,
-      underlyingDescription: v(values, "fi-client-profile"),
-      broadRegions: regions,
-      underlyingCountries: expandPicker(pickers, "fi-underlying-countries"),
-      nestedProcessing: v(values, "fi-downstream"),
-      nestedProcessingDetails:
-        v(values, "fi-downstream") === "Yes" ? v(values, "fi-downstream-text") : null,
-      directClientAccess: v(values, "fi-access"),
-      directClientAccessDetails: v(values, "fi-access") === "Yes" ? v(values, "fi-access-text") : null,
-      fundModel: v(values, "fi-fund-model"),
-      operationalSchedules: operatingSchedules,
-      clientFundsSchedules: clientSchedules,
-      // Inactive when client funds deselected — never export stale client schedules as active.
-      clientFunds: branch.clientFunds
-        ? {
-            schedules: clientSchedules,
-          }
-        : null,
-      aml: v(values, "fi-aml"),
-      // CO08: DDQ availability/year removed from active correspondent intake.
-      ddq: null,
-      audit: v(values, "fi-audit"),
-      auditYear: v(values, "fi-audit") === "Yes" ? v(values, "fi-audit-year") : null,
-      mlro: v(values, "fi-mlro"),
-      mlroCountry: v(values, "fi-mlro-country"),
-      relationshipReason: v(values, "fi-reason"),
-      existingProviders,
-      msbCanada: branch.isMsbCanada
-        ? {
-            office: v(values, "msb-office"),
-            director: v(values, "msb-director"),
-            bankOfCanada: v(values, "msb-boc"),
-            reference: v(values, "msb-boc-reference") || null,
-          }
-        : null,
-      casp: branch.isCasp
-        ? {
-            mica: v(values, "casp-mica"),
-            authority: v(values, "casp-authority") || null,
-            reference: v(values, "casp-reference") || null,
-            assets: v(values, "casp-assets"),
-            wallets: v(values, "casp-wallets"),
-            travelRule: v(values, "casp-travel"),
-            chainScreening: v(values, "casp-chain"),
-          }
-        : null,
-      ownershipClarification: v(values, "ownership-clarification") || null,
-    };
+  if (route === "crypto") {
+    // Doc 06 (CW01-CW11): active answers only; see crypto-typed.ts.
+    applyCrypto(base, values, pickers, { cap, req });
   }
 
   if (leBank) applyLegalEntityBank(base, values, pickers);
@@ -596,21 +433,27 @@ export function buildTypedData(values: QuestionnaireValues, pickers: CountryPick
     },
   ];
 
-  if (route !== "financing") {
-    attachOnboardingPreferences(base, values);
+  if (["merchant", "both"].includes(route)) {
+    // MC09.6 / MC11.7: related parties prepared for manual SOPHIMA review (no automated screening).
+    (base.screeningSubjects as Array<Record<string, unknown>>).push(...merchantReviewParties(values, pickers));
+    // MC07: applicant onboarding preferences are gone. Merchant onboarding is fixed: remote, in English.
+    const merchantReq = (base.requirements as Record<string, Record<string, unknown>>).merchant;
+    merchantReq.onboardingMethods = ["Remote — online identity verification"];
+    merchantReq.relationshipLanguage = "English";
+    merchantReq.relationshipLanguageLevel = "essential";
+  } else if (route === "financing") {
+    // FN13: onboarding methods are not collected for Financing; language is preserved by applyFinancing.
+    (base.screeningSubjects as Array<Record<string, unknown>>).push(...financingReviewParties(values, pickers));
+  } else if (route === "crypto") {
+    // CW08: owners, control parties, entity holders and disclosed counterparties are prepared for manual SOPHIMA
+    // review (no automated screening). Onboarding methods are not collected for this route.
+    (base.screeningSubjects as Array<Record<string, unknown>>).push(...cryptoReviewParties(values, pickers));
+  } else if (route === "institution") {
+    // CR00A / CR07: owners and control parties are prepared for manual SOPHIMA review (no automated screening);
+    // the applicant onboarding preferences step is removed, so nothing is attached from it.
+    (base.screeningSubjects as Array<Record<string, unknown>>).push(...correspondentReviewParties(values, pickers));
   } else {
-    // FN13: language may still be preferred; onboarding methods must not affect matching.
-    const language = v(values, "relationship-manager-language");
-    const reqs = base.requirements as Record<string, Record<string, unknown>>;
-    if (reqs.finance) {
-      reqs.finance = {
-        ...reqs.finance,
-        onboardingMethods: [],
-        relationshipLanguage: language || null,
-        relationshipLanguageOther:
-          language === "Other" ? v(values, "relationship-manager-language-other") || null : null,
-      };
-    }
+    attachOnboardingPreferences(base, values);
   }
 
   return base;
@@ -624,11 +467,15 @@ function readOnboardingMethods(values: QuestionnaireValues): string[] {
 }
 
 function attachOnboardingPreferences(base: Record<string, unknown>, values: QuestionnaireValues) {
-  const methods = readOnboardingMethods(values);
-  const language = v(values, "relationship-manager-language");
+  // CB07: the business-bank route has one remote-onboarding choice instead of detailed method checkboxes.
+  const leRemote = isLegalEntityBankFlow(values) ? onboardingFromRemotePreference(values) : null;
+  const methods = leRemote ? leRemote.methods : readOnboardingMethods(values);
+  const rawLanguage = v(values, "relationship-manager-language");
+  const language = rawLanguage === "No preference" ? "" : rawLanguage;
   const languageLevel = v(values, "relationship-manager-language-level") || "preferred";
   const block = {
     onboardingMethods: methods,
+    ...(leRemote ? { remoteOnboardingPreference: leRemote.preference } : {}),
     relationshipLanguage: language || null,
     relationshipLanguageLevel: language ? languageLevel : null,
   };
@@ -665,15 +512,4 @@ function parseCardCountries(values: QuestionnaireValues): Array<{ country: strin
     return legacy.split(/[,;\n]+/).map((c) => ({ country: c.trim(), share: null }));
   }
   return [];
-}
-
-function parseAssetRange(assets: string): { min: number; max: number | null } | null {
-  if (!assets) return null;
-  if (/Below.*50/.test(assets)) return { min: 0, max: 50000 };
-  if (assets.includes("50,000")) return { min: 50000, max: 100000 };
-  if (assets.includes("100,000")) return { min: 100000, max: 500000 };
-  if (assets.includes("500,000")) return { min: 500000, max: 1000000 };
-  if (assets.includes("1 million")) return { min: 1000000, max: 5000000 };
-  if (assets.startsWith("Above")) return { min: 5000000, max: null };
-  return null;
 }

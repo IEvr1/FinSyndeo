@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import countries from "@/data/countries.json";
+import { getOpenCountryPicker, setOpenCountryPicker, subscribeOpenCountryPicker } from "./country-picker-registry";
 
 type Props = {
   id: string;
@@ -11,13 +12,9 @@ type Props = {
   required?: boolean;
 };
 
-/** Only one country multi-select dropdown open at a time (CO03 / shared screening UX). */
-let openCountryPickerId: string | null = null;
-const openListeners = new Set<(id: string | null) => void>();
-
+/** Only one country dropdown open at a time (CO03 / CB01.3) — shared with CountrySearchSelect. */
 function setOpenPicker(id: string | null) {
-  openCountryPickerId = id;
-  openListeners.forEach((fn) => fn(id));
+  setOpenCountryPicker(id);
 }
 
 export function CountryMultiSelect({ id, label, value, onChange, required }: Props) {
@@ -26,26 +23,23 @@ export function CountryMultiSelect({ id, label, value, onChange, required }: Pro
   const rootRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    function onPeer(peerId: string | null) {
+    return subscribeOpenCountryPicker((peerId) => {
       if (peerId !== id) setOpen(false);
-    }
-    openListeners.add(onPeer);
-    return () => {
-      openListeners.delete(onPeer);
-    };
+    });
   }, [id]);
 
   useEffect(() => {
     function onDoc(e: MouseEvent) {
       if (!rootRef.current?.contains(e.target as Node)) {
         setOpen(false);
-        if (openCountryPickerId === id) setOpenPicker(null);
+        if (getOpenCountryPicker() === id) setOpenPicker(null);
       }
     }
+    // Escape closes the open list and preserves the selected countries.
     function onKey(e: KeyboardEvent) {
       if (e.key === "Escape" && open) {
         setOpen(false);
-        if (openCountryPickerId === id) setOpenPicker(null);
+        if (getOpenCountryPicker() === id) setOpenPicker(null);
       }
     }
     document.addEventListener("mousedown", onDoc);
@@ -74,7 +68,7 @@ export function CountryMultiSelect({ id, label, value, onChange, required }: Pro
 
   function done() {
     setOpen(false);
-    if (openCountryPickerId === id) setOpenPicker(null);
+    if (getOpenCountryPicker() === id) setOpenPicker(null);
     setSearch("");
   }
 

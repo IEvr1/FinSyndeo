@@ -1,27 +1,40 @@
 "use client";
 
+import { useState } from "react";
 import { CountryMultiSelect } from "@/components/questionnaire/CountryMultiSelect";
 import { CountrySearchSelect } from "@/components/questionnaire/CountrySearchSelect";
-import { BankRequirementsStep } from "@/components/questionnaire/merchant/BankRequirementsStep";
 import { ChannelsStep } from "@/components/questionnaire/merchant/ChannelsStep";
 import { HistoryStep } from "@/components/questionnaire/merchant/HistoryStep";
 import { MarketSchedule } from "@/components/questionnaire/merchant/MarketSchedule";
 import { SettlementStep } from "@/components/questionnaire/merchant/SettlementStep";
+import { MerchantContactStep } from "@/components/questionnaire/merchant/MerchantContactStep";
+import { MerchantEntityStep } from "@/components/questionnaire/merchant/MerchantEntityStep";
+import { MerchantQuickCheck } from "@/components/questionnaire/merchant/MerchantQuickCheck";
+import { IndustryMultiSelect } from "@/components/questionnaire/merchant/IndustryMultiSelect";
+import { FieldError } from "@/components/questionnaire/private-banking/shared";
 import { EU } from "@/lib/provider-apply/config";
 import {
-  MERCHANT_INDUSTRIES,
+  MERCHANT_EU_AGENT_INCLUDE_LABEL,
+  MERCHANT_EU_AGENT_KEYS as EA,
+  MERCHANT_EU_AGENT_NOTICE,
+  MERCHANT_EU_AGENT_QUESTION,
   MERCHANT_LICENCE_ANSWERS,
-  MERCHANT_METHOD_FAMILIES,
   MERCHANT_OFFICE_STATUS,
-  MERCHANT_PROCESSING_CURRENCIES,
+  MERCHANT_QC_KEYS,
+  MERCHANT_QC_PICKER,
+  MERCHANT_STEP,
+  MERCHANT_UBO_DIRECT_OPTIONS,
+  MERCHANT_UBO_KEYS,
   MERCHANT_WEBSITE_STATUS,
-  deriveAverage,
-  methodFamilyLabel,
-  namedMethodLabel,
-  namedMethodsForFamily,
-  parseMarkets,
 } from "@/lib/questionnaire/merchant-config";
-import { isCombinedBankMerchant, isMerchantRoute } from "@/lib/questionnaire/validate-merchant";
+import {
+  euAgentState,
+  isValidUrl,
+  licenceState,
+  merchantIndustryIds,
+  str,
+} from "@/lib/questionnaire/merchant-helpers";
+import { UBO_COVERAGE_TARGET, uboCoverage, isMerchantRoute } from "@/lib/questionnaire/validate-merchant";
 import type { CountryPickers, FieldValue, QuestionnaireValues } from "@/lib/questionnaire/types";
 
 type Props = {
@@ -31,21 +44,10 @@ type Props = {
   onChange: (key: string, value: FieldValue) => void;
   onPickerChange: (id: string, list: string[]) => void;
   fieldErrors?: Record<string, string>;
+  applicationId?: string | null;
+  guidedMode?: boolean;
+  onFieldErrors?: (fields: Record<string, string>) => void;
 };
-
-function FieldError({ id, errors }: { id: string; errors?: Record<string, string> }) {
-  const msg = errors?.[id];
-  if (!msg) return null;
-  return (
-    <p className="field-error" id={`${id}-error`} role="alert">
-      {msg}
-    </p>
-  );
-}
-
-function bool(v: unknown): boolean {
-  return v === true || v === "true" || v === "Yes" || v === "on";
-}
 
 function newId(prefix: string) {
   return `${prefix}-${Math.random().toString(36).slice(2, 10)}`;
@@ -64,50 +66,78 @@ function parseJsonList<T>(raw: unknown): T[] {
   return [];
 }
 
-const INDUSTRY_GAMBLING = "Gambling & betting — real-money wagering";
-const INDUSTRY_FOREX = "Forex brokerage & CFD dealing";
-const UBO_COVERAGE_TARGET = 75;
-
-type CorpRow = { id: string; jurisdiction: string; shareholding: string };
-type UboRow = {
-  id: string;
-  ownership: string;
-  nationalities?: string[];
-  residence?: string;
-};
-type RoleRow = { id: string; role?: string; nationalities?: string[]; residence?: string };
-type FutureMethod = {
-  id: string;
-  family: string;
-  method: string;
-  market?: string;
-  currency?: string;
-  notDecided?: boolean;
-  forDiscussion?: boolean;
-};
-
-function euPaymentAgentApplicable(values: QuestionnaireValues): boolean {
-  const industry = String(values.industry ?? "");
-  if (industry !== INDUSTRY_GAMBLING && industry !== INDUSTRY_FOREX) return false;
-  const inc = String(values.incorporation ?? "").trim();
-  if (!inc) return false;
-  return !EU.includes(inc);
-}
-
 function isAssociation(entityType: string): boolean {
   return /^association$/i.test(entityType.trim());
 }
 
-function isPrivateLimited(entityType: string): boolean {
-  return /private limited company/i.test(entityType);
-}
+/* ─── MC03 Business activity ────────────────────────────────────────────── */
+
+type ReviewResponse = {
+  review?: { status: string; sourceUrl: string; retrievedAt: string; summary: string; warnings: string[] };
+  error?: string;
+};
 
 function BusinessActivityStep({ values, pickers, onChange, onPickerChange, fieldErrors }: Omit<Props, "step">) {
-  const websiteStatus = String(values["website-status"] || values["merchant-website-status"] || "");
-  const industry = String(values.industry ?? "");
-  const licence = String(values.licence ?? "");
-  const offices = String(values.offices || values["office-status"] || values["merchant-office-status"] || "");
-  const showEuAgent = euPaymentAgentApplicable(values);
+  const websiteStatus = str(values["website-status"] || values["merchant-website-status"]);
+  const offices = str(values.offices || values["office-status"] || values["merchant-office-status"]);
+  const ids = merchantIndustryIds(values, pickers);
+  const lic = licenceState(values, ids);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState("");
+  const [offered, setOffered] = useState("");
+
+  async function reviewWebsite() {
+    const url = str(values.website);
+    if (!isValidUrl(url)) {
+      setNote("Enter the company website first (starting with https://).");
+      return;
+    }
+    setBusy(true);
+    setNote("");
+    setOffered("");
+    try {
+      const res = await fetch("/api/public/website-review", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url }),
+      });
+      const data = (await res.json()) as ReviewResponse;
+      const r = data.review;
+      if (!res.ok || !r) {
+        setNote(data.error ?? "The website could not be reviewed. Please write the description yourself.");
+        return;
+      }
+      // Source, time and status stay internal; nothing is shown as a second description.
+      onChange(
+        MERCHANT_QC_KEYS.extractMeta,
+        JSON.stringify({ url: r.sourceUrl, retrievedAt: r.retrievedAt, status: r.status, source: "website_extracted", summary: r.summary })
+      );
+      onChange(MERCHANT_QC_KEYS.websiteReviewed, true);
+      if (r.status !== "retrieved" || !r.summary) {
+        setNote(
+          "The website did not give enough reliable information. Please write a meaningful description of the business yourself."
+        );
+        return;
+      }
+      let previous = "";
+      try {
+        previous = (JSON.parse(str(values[MERCHANT_QC_KEYS.extractMeta]) || "{}") as { summary?: string }).summary ?? "";
+      } catch {
+        previous = "";
+      }
+      if (!str(values.activity) || str(values.activity) === previous) {
+        onChange("activity", r.summary);
+        setNote("The description was filled from the website. Please check, amend or expand it.");
+      } else {
+        setOffered(r.summary);
+        setNote("Your edited description was kept.");
+      }
+    } catch {
+      setNote("The website could not be reviewed. Please write the description yourself.");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   return (
     <>
@@ -124,6 +154,13 @@ function BusinessActivityStep({ values, pickers, onChange, onPickerChange, field
               onChange={() => {
                 onChange("website-status", s.value);
                 onChange("merchant-website-status", s.value);
+                if (s.value !== "available") {
+                  // Never reuse a hidden old URL after the website status changes.
+                  onChange("checkout-same-as-website", false);
+                  onChange(MERCHANT_QC_KEYS.websiteReviewed, false);
+                } else {
+                  onChange("website-reason", "");
+                }
               }}
             />
             <span>{s.label}</span>
@@ -138,12 +175,19 @@ function BusinessActivityStep({ values, pickers, onChange, onPickerChange, field
             <span>Website URL</span>
             <input
               type="url"
-              value={String(values.website ?? "")}
-              onChange={(e) => onChange("website", e.target.value)}
+              value={str(values.website)}
+              onChange={(e) => {
+                onChange("website", e.target.value);
+                onChange("checkout-same-as-website", false);
+                onChange(MERCHANT_QC_KEYS.websiteReviewed, false);
+              }}
               placeholder="https://"
             />
           </label>
           <FieldError id="website" errors={fieldErrors} />
+          <button type="button" className="btn mb-3" disabled={busy} onClick={() => void reviewWebsite()}>
+            {busy ? "Reviewing…" : "Review website information"}
+          </button>
         </>
       )}
 
@@ -153,7 +197,7 @@ function BusinessActivityStep({ values, pickers, onChange, onPickerChange, field
             <span>Brief reason</span>
             <textarea
               rows={2}
-              value={String(values["website-reason"] || values["website-unavailable-reason"] || "")}
+              value={str(values["website-reason"] || values["website-unavailable-reason"])}
               onChange={(e) => {
                 onChange("website-reason", e.target.value);
                 onChange("website-unavailable-reason", e.target.value);
@@ -164,147 +208,116 @@ function BusinessActivityStep({ values, pickers, onChange, onPickerChange, field
         </>
       )}
 
-      <label className="field" data-field="website-summary">
-        <span>Website summary</span>
-        <textarea
-          rows={4}
-          value={String(values["website-summary"] ?? "")}
-          onChange={(e) => onChange("website-summary", e.target.value)}
-          placeholder="Retrieved summary or your own description of the site and offering"
-        />
-        <small className="hint">
-          You can enter a summary manually even if automatic retrieval has not run yet.
-        </small>
-      </label>
-      <label className="checkline" data-field="website-summary-confirmed">
-        <input
-          type="checkbox"
-          checked={values["website-summary-confirmed"] === true}
-          onChange={(e) => onChange("website-summary-confirmed", e.target.checked)}
-        />
-        <span>I have reviewed this summary</span>
-      </label>
+      <IndustryMultiSelect
+        id={MERCHANT_QC_PICKER.industries}
+        label="Industries"
+        hint="Select every activity that applies."
+        value={ids}
+        onChange={(next) => onPickerChange(MERCHANT_QC_PICKER.industries, next)}
+        error={fieldErrors?.[MERCHANT_QC_PICKER.industries]}
+      />
 
-      <label className="field" data-field="industry">
-        <span>Industry</span>
-        <select
-          value={industry}
-          onChange={(e) => {
-            onChange("industry", e.target.value);
-            if (!/^other$/i.test(e.target.value)) onChange("industry-other", "");
-          }}
-        >
-          <option value="">Select…</option>
-          {MERCHANT_INDUSTRIES.map((i) => (
-            <option key={i} value={i}>
-              {i}
-            </option>
-          ))}
-        </select>
-      </label>
-      <FieldError id="industry" errors={fieldErrors} />
-      {/^other$/i.test(industry) && (
-        <>
-          <label className="field" data-field="industry-other">
-            <span>Please specify your industry</span>
-            <input
-              value={String(values["industry-other"] || values["industry-other-text"] || "")}
-              onChange={(e) => onChange("industry-other", e.target.value)}
-            />
-          </label>
-          <FieldError id="industry-other" errors={fieldErrors} />
-        </>
-      )}
-
+      {/* One editable description: the only visible business description (MC03.2). */}
       <label className="field" data-field="activity">
-        <span>Describe your products/services, customers and operating model</span>
+        <span>Business activity description</span>
         <textarea
-          rows={4}
-          value={String(values.activity ?? "")}
+          rows={5}
+          value={str(values.activity)}
           onChange={(e) => onChange("activity", e.target.value)}
+          placeholder="Products or services, customers, how revenue is earned and how the business operates."
         />
+        <small className="hint">A short factual summary of 2–5 sentences. You can amend or expand it.</small>
       </label>
       <FieldError id="activity" errors={fieldErrors} />
-
-      <fieldset className="field" data-field="licence">
-        <legend className="field-label">Is a licence or authorisation required?</legend>
-        {MERCHANT_LICENCE_ANSWERS.map((a) => (
-          <label key={a.value} className="checkline" style={{ marginBottom: "0.5rem" }}>
-            <input
-              type="radio"
-              name="licence"
-              checked={licence === a.value}
-              onChange={() => onChange("licence", a.value)}
-            />
-            <span>{a.label}</span>
-          </label>
-        ))}
-      </fieldset>
-      <FieldError id="licence" errors={fieldErrors} />
-
-      {licence === "Yes" && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <label className="field" data-field="licence-name">
-            <span>Licence / authorisation name</span>
-            <input
-              value={String(values["licence-name"] ?? "")}
-              onChange={(e) => onChange("licence-name", e.target.value)}
-            />
-            <FieldError id="licence-name" errors={fieldErrors} />
-          </label>
-          <label className="field" data-field="licence-number">
-            <span>Licence number / reference</span>
-            <input
-              value={String(values["licence-number"] ?? "")}
-              onChange={(e) => onChange("licence-number", e.target.value)}
-            />
-            <FieldError id="licence-number" errors={fieldErrors} />
-          </label>
-          <label className="field" data-field="licence-authority">
-            <span>Issuing authority</span>
-            <input
-              value={String(values["licence-authority"] ?? "")}
-              onChange={(e) => onChange("licence-authority", e.target.value)}
-            />
-            <FieldError id="licence-authority" errors={fieldErrors} />
-          </label>
-          <label className="field" data-field="licence-jurisdiction">
-            <span>Licence jurisdiction</span>
-            <input
-              value={String(values["licence-jurisdiction"] ?? "")}
-              onChange={(e) => onChange("licence-jurisdiction", e.target.value)}
-            />
-            <FieldError id="licence-jurisdiction" errors={fieldErrors} />
-          </label>
-        </div>
+      {note && <p className="hint">{note}</p>}
+      {offered && (
+        <button
+          type="button"
+          className="link-btn"
+          onClick={() => {
+            onChange("activity", offered);
+            setOffered("");
+          }}
+        >
+          Replace my text with the website summary
+        </button>
       )}
 
-      {showEuAgent && (
-        <fieldset className="field" data-field="eu-payment-agent">
-          <legend className="field-label">EU payment agent</legend>
-          <p className="hint mb-2">
-            Relevant for gambling or forex/CFD businesses incorporated outside the EU. This is not a
-            corporate-services referral offer.
-          </p>
-          <label className="checkline">
-            <input
-              type="radio"
-              name="eu-payment-agent"
-              checked={String(values["eu-payment-agent"] ?? "") === "Yes"}
-              onChange={() => onChange("eu-payment-agent", "Yes")}
-            />
-            <span>Yes — interested in an EU payment-agent arrangement</span>
-          </label>
-          <label className="checkline">
-            <input
-              type="radio"
-              name="eu-payment-agent"
-              checked={String(values["eu-payment-agent"] ?? "") === "No"}
-              onChange={() => onChange("eu-payment-agent", "No")}
-            />
-            <span>No</span>
-          </label>
+      {lic.asksRequirement && (
+        <fieldset className="field" data-field="licence">
+          <legend className="field-label">Is a licence or authorisation required for this activity?</legend>
+          {MERCHANT_LICENCE_ANSWERS.map((a) => (
+            <label key={a.value} className="checkline" style={{ marginBottom: "0.5rem" }}>
+              <input type="radio" name="licence" checked={str(values.licence) === a.value} onChange={() => onChange("licence", a.value)} />
+              <span>{a.label}</span>
+            </label>
+          ))}
+          <FieldError id="licence" errors={fieldErrors} />
         </fieldset>
+      )}
+      {(lic.needsDetails || (lic.mode === "required" && lic.clarification)) && (
+        <div className="panel">
+          <h3 className="mt-0">Licence or authorisation details</h3>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {lic.needsDetails && (
+              <>
+                <label className="field" data-field="licence-name">
+                  <span>Licence / authorisation name</span>
+                  <input value={str(values["licence-name"])} onChange={(e) => onChange("licence-name", e.target.value)} />
+                  <FieldError id="licence-name" errors={fieldErrors} />
+                </label>
+                <label className="field" data-field="licence-number">
+                  <span>Licence number / reference</span>
+                  <input value={str(values["licence-number"])} onChange={(e) => onChange("licence-number", e.target.value)} />
+                  <FieldError id="licence-number" errors={fieldErrors} />
+                </label>
+                <label className="field" data-field="licence-authority">
+                  <span>Regulator</span>
+                  <input value={str(values["licence-authority"])} onChange={(e) => onChange("licence-authority", e.target.value)} />
+                  <FieldError id="licence-authority" errors={fieldErrors} />
+                </label>
+                <label className="field" data-field="licence-jurisdiction">
+                  <span>Licence jurisdiction</span>
+                  <input
+                    value={str(values["licence-jurisdiction"])}
+                    onChange={(e) => onChange("licence-jurisdiction", e.target.value)}
+                  />
+                  <FieldError id="licence-jurisdiction" errors={fieldErrors} />
+                </label>
+              </>
+            )}
+          </div>
+          {lic.needsDetails && (
+            <>
+              <label className="checkline">
+                <input
+                  type="checkbox"
+                  checked={values["licence-holder-different"] === true}
+                  onChange={(e) => onChange("licence-holder-different", e.target.checked)}
+                />
+                <span>The licence is held by a different legal entity</span>
+              </label>
+              {values["licence-holder-different"] === true && (
+                <label className="field" data-field="licence-holder">
+                  <span>Actual licence holder (legal name)</span>
+                  <input value={str(values["licence-holder"])} onChange={(e) => onChange("licence-holder", e.target.value)} />
+                  <FieldError id="licence-holder" errors={fieldErrors} />
+                </label>
+              )}
+            </>
+          )}
+          {lic.mode === "required" && (
+            <label className="checkline">
+              <input
+                type="checkbox"
+                checked={values["licence-unresolved"] === true}
+                onChange={(e) => onChange("licence-unresolved", e.target.checked)}
+              />
+              <span>The licence details are not yet available (goes to clarification)</span>
+            </label>
+          )}
+          <p className="hint">Permissions are verified separately; a statement here or on a website is not treated as verified.</p>
+        </div>
       )}
 
       <fieldset className="field" data-field="offices">
@@ -346,7 +359,7 @@ function BusinessActivityStep({ values, pickers, onChange, onPickerChange, field
       <label className="field" data-field="employees">
         <span>Number of employees</span>
         <input
-          value={String(values.employees ?? "")}
+          value={str(values.employees)}
           onChange={(e) => onChange("employees", e.target.value)}
           placeholder="e.g. 12 or 1–5"
         />
@@ -356,241 +369,428 @@ function BusinessActivityStep({ values, pickers, onChange, onPickerChange, field
   );
 }
 
+/* ─── MC09 / MC10 Ownership, group, EU payment agent ───────────────────── */
+
+type CorpRow = { id: string; legalName?: string; jurisdiction: string; shareholding: string };
+type UboRow = {
+  id: string;
+  fullName?: string;
+  dob?: string;
+  ownership: string;
+  holding?: string;
+  chain?: string;
+  nationalities?: string[];
+  residence?: string;
+};
+type RoleRow = {
+  id: string;
+  role?: string;
+  fullName?: string;
+  dob?: string;
+  nationalities?: string[];
+  residence?: string;
+};
+
 function OwnershipStep({ values, pickers, onChange, onPickerChange, fieldErrors }: Omit<Props, "step">) {
-  const entityType = String(values["entity-type"] ?? "");
+  const entityType = str(values["entity-type"]);
   const association = isAssociation(entityType);
-  const privateCo = isPrivateLimited(entityType) || (!association && Boolean(entityType));
-  const corp = String(values.corporate ?? "");
-  const group = String(values.group ?? "");
+  const privateCo = !association && Boolean(entityType);
+  const corp = str(values.corporate);
+  const group = str(values.group);
+  const ids = merchantIndustryIds(values, pickers);
+  const agent = euAgentState(values, ids);
+  const agentAnswer = str(values[EA.question]);
 
-  const corps = parseJsonList<CorpRow>(
-    values["merchant-corporate-shareholders"] || values["co-corporate-shareholders"]
-  );
-  const ubos = parseJsonList<UboRow>(values["merchant-ubos"] || values["co-ubos"]);
-  const roles = parseJsonList<RoleRow>(values["merchant-governing-roles"]);
+  const corps = parseJsonList<CorpRow>(values[MERCHANT_UBO_KEYS.corporateShareholders] || values["co-corporate-shareholders"]);
+  const ubos = parseJsonList<UboRow>(values[MERCHANT_UBO_KEYS.ubos] || values["co-ubos"]);
+  const roles = parseJsonList<RoleRow>(values[MERCHANT_UBO_KEYS.roles]);
 
-  function saveCorps(next: CorpRow[]) {
-    onChange("merchant-corporate-shareholders", JSON.stringify(next));
-  }
-  function saveUbos(next: UboRow[]) {
-    onChange("merchant-ubos", JSON.stringify(next));
-  }
-  function saveRoles(next: RoleRow[]) {
-    onChange("merchant-governing-roles", JSON.stringify(next));
-  }
-
-  const uboTotal = ubos.reduce((sum, u) => sum + (Number(u.ownership) || 0), 0);
+  const saveCorps = (next: CorpRow[]) => onChange(MERCHANT_UBO_KEYS.corporateShareholders, JSON.stringify(next));
+  const saveUbos = (next: UboRow[]) => onChange(MERCHANT_UBO_KEYS.ubos, JSON.stringify(next));
+  const saveRoles = (next: RoleRow[]) => onChange(MERCHANT_UBO_KEYS.roles, JSON.stringify(next));
+  const coverage = uboCoverage(ubos);
 
   return (
     <>
       <p className="lead">Ownership and control</p>
-      <p className="hint mb-3">
-        Do not enter personal names or identity documents at this stage — nationality, residence and ownership % only.
-      </p>
 
-      {privateCo && !association && (
+      {/* Group information first (MC09.1) */}
+      <section className="panel" data-field="group">
+        <h2 className="mt-0">Group information</h2>
+        <label className="field">
+          <span>Is the entity part of a group?</span>
+          <select
+            value={group}
+            onChange={(e) => {
+              onChange("group", e.target.value);
+              if (e.target.value !== "Yes") {
+                onChange("group-name", "");
+                onChange("group-same-institution", "");
+              }
+            }}
+          >
+            <option value="">Select…</option>
+            <option value="Yes">Yes</option>
+            <option value="No">No</option>
+          </select>
+        </label>
+        <FieldError id="group" errors={fieldErrors} />
+        {group === "Yes" && (
+          <>
+            <label className="field" data-field="group-name">
+              <span>
+                Group name <span className="optional">Optional</span>
+              </span>
+              <input value={str(values["group-name"])} onChange={(e) => onChange("group-name", e.target.value)} />
+            </label>
+            <label className="field" data-field="group-same-institution">
+              <span>
+                Would you like the same provider to serve other group companies?{" "}
+                <span className="optional">Optional</span>
+              </span>
+              <select
+                value={str(values["group-same-institution"])}
+                onChange={(e) => onChange("group-same-institution", e.target.value)}
+              >
+                <option value="">No preference</option>
+                <option value="Yes">Yes</option>
+                <option value="No">No</option>
+              </select>
+            </label>
+          </>
+        )}
+
+        {agent.applicable && (
+          <fieldset className="field" data-field={EA.question}>
+            <legend className="field-label">EU payment agent (subsidiary)</legend>
+            <p className="hint mb-2">{MERCHANT_EU_AGENT_QUESTION}</p>
+            {agent.needsLicenceClarification && (
+              <p className="hint">The licence status is not yet confirmed; it needs clarification before a subsidiary option is assessed.</p>
+            )}
+            {(["No", "Yes"] as const).map((a) => (
+              <label key={a} className="checkline">
+                <input
+                  type="radio"
+                  name={EA.question}
+                  checked={agentAnswer === a}
+                  onChange={() => {
+                    onChange(EA.question, a);
+                    if (a === "No") {
+                      // Changing to No clears the inclusion request and the subsidiary details.
+                      onChange(EA.include, false);
+                      onChange(EA.name, "");
+                      onChange(EA.country, "");
+                    }
+                  }}
+                />
+                <span>{a}</span>
+              </label>
+            ))}
+            <FieldError id={EA.question} errors={fieldErrors} />
+            {agentAnswer === "Yes" && (
+              <>
+                <label className="field" data-field={EA.name}>
+                  <span>EU subsidiary legal name</span>
+                  <input value={str(values[EA.name])} onChange={(e) => onChange(EA.name, e.target.value)} />
+                  <FieldError id={EA.name} errors={fieldErrors} />
+                </label>
+                <label className="field" data-field={EA.country}>
+                  <span>EU subsidiary country</span>
+                  <select value={str(values[EA.country])} onChange={(e) => onChange(EA.country, e.target.value)}>
+                    <option value="">Select…</option>
+                    {EU.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                  <FieldError id={EA.country} errors={fieldErrors} />
+                </label>
+                <p className="hint">{MERCHANT_EU_AGENT_NOTICE}</p>
+                <label className="checkline">
+                  <input
+                    type="checkbox"
+                    checked={values[EA.include] === true}
+                    onChange={(e) => onChange(EA.include, e.target.checked)}
+                  />
+                  <span>{MERCHANT_EU_AGENT_INCLUDE_LABEL}</span>
+                </label>
+              </>
+            )}
+          </fieldset>
+        )}
+      </section>
+
+      {privateCo && (
         <>
-          <label className="field" data-field="corporate">
-            <span>Are any shareholders legal entities?</span>
-            <select
-              value={corp}
-              onChange={(e) => {
-                onChange("corporate", e.target.value);
-                if (e.target.value !== "Yes") saveCorps([]);
-              }}
-            >
-              <option value="">Select…</option>
-              <option value="Yes">Yes</option>
-              <option value="No">No</option>
-            </select>
-          </label>
-          <FieldError id="corporate" errors={fieldErrors} />
+          <section className="panel">
+            <h2 className="mt-0">Shareholders</h2>
+            <label className="field" data-field="corporate">
+              <span>Are any shareholders legal entities?</span>
+              <select
+                value={corp}
+                onChange={(e) => {
+                  onChange("corporate", e.target.value);
+                  if (e.target.value !== "Yes") saveCorps([]);
+                }}
+              >
+                <option value="">Select…</option>
+                <option value="Yes">Yes</option>
+                <option value="No">No</option>
+              </select>
+            </label>
+            <FieldError id="corporate" errors={fieldErrors} />
+            {corp === "Yes" && (
+              <div data-field={MERCHANT_UBO_KEYS.corporateShareholders}>
+                <p className="hint">An entity shareholder is not itself the natural-person beneficial owner.</p>
+                {corps.map((row, idx) => (
+                  <div key={row.id} className="panel nested-panel mb-3">
+                    <div className="flex justify-between items-center gap-3 mb-2">
+                      <h3 className="mt-0 mb-0">Shareholder entity {idx + 1}</h3>
+                      <button type="button" className="mini" onClick={() => saveCorps(corps.filter((r) => r.id !== row.id))}>
+                        Remove
+                      </button>
+                    </div>
+                    <label className="field" data-field={`merchant-corp-${row.id}-name`}>
+                      <span>Legal name</span>
+                      <input
+                        value={row.legalName ?? ""}
+                        onChange={(e) => saveCorps(corps.map((r) => (r.id === row.id ? { ...r, legalName: e.target.value } : r)))}
+                      />
+                      <FieldError id={`merchant-corp-${row.id}-name`} errors={fieldErrors} />
+                    </label>
+                    <div data-field={`merchant-corp-${row.id}-jurisdiction`}>
+                      <CountrySearchSelect
+                        id={`merchant-corp-j-${row.id}`}
+                        label="Incorporation country"
+                        required
+                        value={row.jurisdiction}
+                        onChange={(v) => saveCorps(corps.map((r) => (r.id === row.id ? { ...r, jurisdiction: v } : r)))}
+                      />
+                      <FieldError id={`merchant-corp-${row.id}-jurisdiction`} errors={fieldErrors} />
+                    </div>
+                    <label className="field" data-field={`merchant-corp-${row.id}-pct`}>
+                      <span>Shareholding in the applicant company (%)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        step={0.01}
+                        value={row.shareholding}
+                        onChange={(e) => saveCorps(corps.map((r) => (r.id === row.id ? { ...r, shareholding: e.target.value } : r)))}
+                      />
+                      <FieldError id={`merchant-corp-${row.id}-pct`} errors={fieldErrors} />
+                    </label>
+                  </div>
+                ))}
+                <button
+                  type="button"
+                  className="btn mb-2"
+                  onClick={() => saveCorps([...corps, { id: newId("corp"), legalName: "", jurisdiction: "", shareholding: "" }])}
+                >
+                  Add shareholder entity
+                </button>
+                <FieldError id={MERCHANT_UBO_KEYS.corporateShareholders} errors={fieldErrors} />
+              </div>
+            )}
+          </section>
 
-          {corp === "Yes" && (
-            <div data-field="merchant-corporate-shareholders">
-              {corps.map((row, idx) => (
-                <div key={row.id} className="panel nested-panel mb-3">
+          <section className="panel">
+            <h2 className="mt-0">Beneficial owners</h2>
+            <p className="hint mb-3">
+              Natural persons who ultimately own or control the applicant. Initial assessment coverage of{" "}
+              {UBO_COVERAGE_TARGET}%–100% is expected, without counting intermediary shareholdings twice.
+            </p>
+            {ubos.map((ubo, idx) => {
+              const natKey = `merchant-ubo-nat-${ubo.id}`;
+              const nats = pickers[natKey] ?? ubo.nationalities ?? [];
+              return (
+                <div key={ubo.id} className="panel nested-panel mb-3">
                   <div className="flex justify-between items-center gap-3 mb-2">
-                    <h3 className="mt-0 mb-0">Corporate shareholder {idx + 1}</h3>
-                    <button
-                      type="button"
-                      className="mini"
-                      onClick={() => saveCorps(corps.filter((r) => r.id !== row.id))}
-                    >
+                    <h3 className="mt-0 mb-0">Beneficial owner {idx + 1}</h3>
+                    <button type="button" className="mini" onClick={() => saveUbos(ubos.filter((u) => u.id !== ubo.id))}>
                       Remove
                     </button>
                   </div>
-                  <div data-field={`merchant-corp-${row.id}-jurisdiction`}>
-                    <CountrySearchSelect
-                      id={`merchant-corp-j-${row.id}`}
-                      label="Incorporation jurisdiction"
-                      required
-                      value={row.jurisdiction}
-                      onChange={(v) =>
-                        saveCorps(corps.map((r) => (r.id === row.id ? { ...r, jurisdiction: v } : r)))
-                      }
-                    />
-                    <FieldError id={`merchant-corp-${row.id}-jurisdiction`} errors={fieldErrors} />
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <label className="field" data-field={`merchant-ubo-${ubo.id}-name`}>
+                      <span>Full name</span>
+                      <input
+                        value={ubo.fullName ?? ""}
+                        onChange={(e) => saveUbos(ubos.map((u) => (u.id === ubo.id ? { ...u, fullName: e.target.value } : u)))}
+                      />
+                      <FieldError id={`merchant-ubo-${ubo.id}-name`} errors={fieldErrors} />
+                    </label>
+                    <label className="field" data-field={`merchant-ubo-${ubo.id}-dob`}>
+                      <span>Date of birth</span>
+                      <input
+                        type="date"
+                        value={ubo.dob ?? ""}
+                        onChange={(e) => saveUbos(ubos.map((u) => (u.id === ubo.id ? { ...u, dob: e.target.value } : u)))}
+                      />
+                      <FieldError id={`merchant-ubo-${ubo.id}-dob`} errors={fieldErrors} />
+                    </label>
+                    <label className="field" data-field={`merchant-ubo-${ubo.id}-pct`}>
+                      <span>Effective beneficial ownership of the applicant (%)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        step={0.01}
+                        value={ubo.ownership}
+                        onChange={(e) => saveUbos(ubos.map((u) => (u.id === ubo.id ? { ...u, ownership: e.target.value } : u)))}
+                      />
+                      <FieldError id={`merchant-ubo-${ubo.id}-pct`} errors={fieldErrors} />
+                    </label>
+                    <fieldset className="field" data-field={`merchant-ubo-${ubo.id}-holding`}>
+                      <legend className="field-label">Held</legend>
+                      <div className="flex gap-4">
+                        {MERCHANT_UBO_DIRECT_OPTIONS.map((o) => (
+                          <label key={o} className="checkline">
+                            <input
+                              type="radio"
+                              name={`holding-${ubo.id}`}
+                              checked={ubo.holding === o}
+                              onChange={() =>
+                                saveUbos(ubos.map((u) => (u.id === ubo.id ? { ...u, holding: o, chain: o === "Directly" ? "" : u.chain } : u)))
+                              }
+                            />
+                            <span>{o}</span>
+                          </label>
+                        ))}
+                      </div>
+                      <FieldError id={`merchant-ubo-${ubo.id}-holding`} errors={fieldErrors} />
+                    </fieldset>
                   </div>
-                  <label className="field" data-field={`merchant-corp-${row.id}-pct`}>
-                    <span>Shareholding in the applicant company (%)</span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={100}
-                      step={0.01}
-                      value={row.shareholding}
-                      onChange={(e) =>
-                        saveCorps(
-                          corps.map((r) => (r.id === row.id ? { ...r, shareholding: e.target.value } : r))
-                        )
-                      }
+                  {ubo.holding === "Indirectly" && (
+                    <label className="field">
+                      <span>
+                        Chain details <span className="optional">Optional</span>
+                      </span>
+                      <textarea
+                        rows={2}
+                        value={ubo.chain ?? ""}
+                        onChange={(e) => saveUbos(ubos.map((u) => (u.id === ubo.id ? { ...u, chain: e.target.value } : u)))}
+                      />
+                    </label>
+                  )}
+                  <div data-field={`merchant-ubo-${ubo.id}-nat`}>
+                    <CountryMultiSelect
+                      id={natKey}
+                      label="Nationality or nationalities"
+                      required
+                      value={nats}
+                      onChange={(next) => {
+                        onPickerChange(natKey, next);
+                        saveUbos(ubos.map((u) => (u.id === ubo.id ? { ...u, nationalities: next } : u)));
+                      }}
                     />
-                  </label>
-                  <FieldError id={`merchant-corp-${row.id}-pct`} errors={fieldErrors} />
+                    <FieldError id={`merchant-ubo-${ubo.id}-nat`} errors={fieldErrors} />
+                  </div>
+                  <div data-field={`merchant-ubo-${ubo.id}-res`}>
+                    <CountrySearchSelect
+                      id={`merchant-ubo-res-${ubo.id}`}
+                      label="Country of residence"
+                      required
+                      value={ubo.residence || str(values[`merchant-ubo-res-${ubo.id}`])}
+                      onChange={(v) => {
+                        onChange(`merchant-ubo-res-${ubo.id}`, v);
+                        saveUbos(ubos.map((u) => (u.id === ubo.id ? { ...u, residence: v } : u)));
+                      }}
+                    />
+                    {nats.length === 1 && (
+                      <button
+                        type="button"
+                        className="link-btn"
+                        onClick={() => {
+                          onChange(`merchant-ubo-res-${ubo.id}`, nats[0]);
+                          saveUbos(ubos.map((u) => (u.id === ubo.id ? { ...u, residence: nats[0] } : u)));
+                        }}
+                      >
+                        Same as nationality ({nats[0]})
+                      </button>
+                    )}
+                    <FieldError id={`merchant-ubo-${ubo.id}-res`} errors={fieldErrors} />
+                  </div>
                 </div>
-              ))}
-              <button
-                type="button"
-                className="btn mb-4"
-                onClick={() => saveCorps([...corps, { id: newId("corp"), jurisdiction: "", shareholding: "" }])}
-              >
-                Add corporate shareholder
-              </button>
-              <FieldError id="merchant-corporate-shareholders" errors={fieldErrors} />
-            </div>
-          )}
-
-          <h3>Beneficial owners</h3>
-          <p className="hint mb-3">
-            Aim for at least {UBO_COVERAGE_TARGET}% coverage for this initial assessment.
-          </p>
-          {ubos.map((ubo, idx) => {
-            const natKey = `merchant-ubo-nat-${ubo.id}`;
-            const nats = pickers[natKey] ?? ubo.nationalities ?? [];
-            return (
-              <div key={ubo.id} className="panel nested-panel mb-3" data-field={`merchant-ubo-${ubo.id}-pct`}>
-                <div className="flex justify-between items-center gap-3 mb-2">
-                  <h3 className="mt-0 mb-0">Beneficial owner {idx + 1}</h3>
-                  <button
-                    type="button"
-                    className="mini"
-                    onClick={() => saveUbos(ubos.filter((u) => u.id !== ubo.id))}
-                  >
-                    Remove
-                  </button>
-                </div>
-                <label className="field">
-                  <span>Beneficial ownership (%)</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={100}
-                    step={0.01}
-                    value={ubo.ownership}
-                    onChange={(e) =>
-                      saveUbos(ubos.map((u) => (u.id === ubo.id ? { ...u, ownership: e.target.value } : u)))
-                    }
+              );
+            })}
+            <button
+              type="button"
+              className="btn mb-2"
+              onClick={() =>
+                saveUbos([
+                  ...ubos,
+                  { id: newId("ubo"), fullName: "", dob: "", ownership: "", holding: "", chain: "", nationalities: [], residence: "" },
+                ])
+              }
+            >
+              Add beneficial owner
+            </button>
+            <p className="hint mb-3">
+              Current coverage toward {UBO_COVERAGE_TARGET}%: {coverage.toFixed(2)}%
+            </p>
+            <FieldError id={MERCHANT_UBO_KEYS.ubos} errors={fieldErrors} />
+            {coverage < UBO_COVERAGE_TARGET && (
+              <>
+                <label className="field" data-field="ownership-clarification">
+                  <span>Unconfirmed ownership or control structure (for SOPHIMA review)</span>
+                  <textarea
+                    rows={3}
+                    value={str(values["ownership-clarification"])}
+                    onChange={(e) => onChange("ownership-clarification", e.target.value)}
+                    placeholder="Describe the structure instead of estimating percentages"
                   />
                 </label>
-                <FieldError id={`merchant-ubo-${ubo.id}-pct`} errors={fieldErrors} />
-                <div data-field={`merchant-ubo-${ubo.id}-nat`}>
-                  <CountryMultiSelect
-                    id={natKey}
-                    label="Nationality or nationalities"
-                    required
-                    value={nats}
-                    onChange={(next) => {
-                      onPickerChange(natKey, next);
-                      saveUbos(ubos.map((u) => (u.id === ubo.id ? { ...u, nationalities: next } : u)));
-                    }}
-                  />
-                  <FieldError id={`merchant-ubo-${ubo.id}-nat`} errors={fieldErrors} />
-                </div>
-                <div data-field={`merchant-ubo-${ubo.id}-res`}>
-                  <CountrySearchSelect
-                    id={`merchant-ubo-res-${ubo.id}`}
-                    label="Country of residence"
-                    required
-                    value={
-                      ubo.residence ||
-                      String(values[`merchant-ubo-res-${ubo.id}`] ?? "") ||
-                      ""
-                    }
-                    onChange={(v) => {
-                      onChange(`merchant-ubo-res-${ubo.id}`, v);
-                      saveUbos(ubos.map((u) => (u.id === ubo.id ? { ...u, residence: v } : u)));
-                    }}
-                  />
-                  <FieldError id={`merchant-ubo-${ubo.id}-res`} errors={fieldErrors} />
-                </div>
-              </div>
-            );
-          })}
-          <button
-            type="button"
-            className="btn mb-2"
-            onClick={() =>
-              saveUbos([
-                ...ubos,
-                { id: newId("ubo"), ownership: "", nationalities: [], residence: "" },
-              ])
-            }
-          >
-            Add beneficial owner
-          </button>
-          <p className="hint mb-3">
-            Current coverage toward {UBO_COVERAGE_TARGET}%: {uboTotal.toFixed(2)}%
-          </p>
-          <FieldError id="merchant-ubos" errors={fieldErrors} />
-
-          {uboTotal < UBO_COVERAGE_TARGET && (
-            <>
-              <label className="field" data-field="ownership-clarification">
-                <span>Ownership or control clarification</span>
-                <textarea
-                  rows={3}
-                  value={String(values["ownership-clarification"] ?? "")}
-                  onChange={(e) => onChange("ownership-clarification", e.target.value)}
-                  placeholder="Explain remaining ownership or control"
-                />
-              </label>
-              <FieldError id="ownership-clarification" errors={fieldErrors} />
-            </>
-          )}
+                <FieldError id="ownership-clarification" errors={fieldErrors} />
+              </>
+            )}
+          </section>
         </>
       )}
 
       {association && (
-        <div data-field="merchant-governing-roles">
-          <h3>Governing roles</h3>
-          <p className="hint mb-3">
-            Add governing committee / board or senior managing roles (nationality and residence; no shareholding %).
-          </p>
+        <section className="panel" data-field={MERCHANT_UBO_KEYS.roles}>
+          <h2 className="mt-0">Persons with ultimate control</h2>
+          <p className="hint mb-3">Natural persons with ultimate control and their roles. No percentage target applies.</p>
           {roles.map((role, idx) => {
             const natKey = `merchant-role-nat-${role.id}`;
             return (
               <div key={role.id} className="panel nested-panel mb-3">
                 <div className="flex justify-between items-center gap-3 mb-2">
-                  <h3 className="mt-0 mb-0">Role {idx + 1}</h3>
-                  <button
-                    type="button"
-                    className="mini"
-                    onClick={() => saveRoles(roles.filter((r) => r.id !== role.id))}
-                  >
+                  <h3 className="mt-0 mb-0">Person {idx + 1}</h3>
+                  <button type="button" className="mini" onClick={() => saveRoles(roles.filter((r) => r.id !== role.id))}>
                     Remove
                   </button>
                 </div>
-                <label className="field">
-                  <span>Governing role</span>
-                  <input
-                    value={role.role ?? ""}
-                    onChange={(e) =>
-                      saveRoles(roles.map((r) => (r.id === role.id ? { ...r, role: e.target.value } : r)))
-                    }
-                    placeholder="e.g. Board member, Chair"
-                  />
-                </label>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <label className="field" data-field={`merchant-role-${role.id}-role`}>
+                    <span>Role</span>
+                    <input
+                      value={role.role ?? ""}
+                      onChange={(e) => saveRoles(roles.map((r) => (r.id === role.id ? { ...r, role: e.target.value } : r)))}
+                      placeholder="e.g. Chair, Treasurer"
+                    />
+                    <FieldError id={`merchant-role-${role.id}-role`} errors={fieldErrors} />
+                  </label>
+                  <label className="field" data-field={`merchant-role-${role.id}-name`}>
+                    <span>Full name</span>
+                    <input
+                      value={role.fullName ?? ""}
+                      onChange={(e) => saveRoles(roles.map((r) => (r.id === role.id ? { ...r, fullName: e.target.value } : r)))}
+                    />
+                    <FieldError id={`merchant-role-${role.id}-name`} errors={fieldErrors} />
+                  </label>
+                  <label className="field" data-field={`merchant-role-${role.id}-dob`}>
+                    <span>Date of birth</span>
+                    <input
+                      type="date"
+                      value={role.dob ?? ""}
+                      onChange={(e) => saveRoles(roles.map((r) => (r.id === role.id ? { ...r, dob: e.target.value } : r)))}
+                    />
+                    <FieldError id={`merchant-role-${role.id}-dob`} errors={fieldErrors} />
+                  </label>
+                </div>
                 <div data-field={`merchant-role-${role.id}-nat`}>
                   <CountryMultiSelect
                     id={natKey}
@@ -609,7 +809,7 @@ function OwnershipStep({ values, pickers, onChange, onPickerChange, fieldErrors 
                     id={`merchant-role-res-${role.id}`}
                     label="Country of residence"
                     required
-                    value={role.residence || String(values[`merchant-role-res-${role.id}`] ?? "") || ""}
+                    value={role.residence || str(values[`merchant-role-res-${role.id}`])}
                     onChange={(v) => {
                       onChange(`merchant-role-res-${role.id}`, v);
                       saveRoles(roles.map((r) => (r.id === role.id ? { ...r, residence: v } : r)));
@@ -622,255 +822,54 @@ function OwnershipStep({ values, pickers, onChange, onPickerChange, fieldErrors 
           })}
           <button
             type="button"
-            className="btn mb-4"
+            className="btn mb-2"
             onClick={() =>
-              saveRoles([...roles, { id: newId("role"), role: "", nationalities: [], residence: "" }])
+              saveRoles([...roles, { id: newId("role"), role: "", fullName: "", dob: "", nationalities: [], residence: "" }])
             }
           >
-            Add governing role
+            Add person
           </button>
-          <FieldError id="merchant-governing-roles" errors={fieldErrors} />
-        </div>
-      )}
-
-      <label className="field" data-field="group">
-        <span>Is the entity part of a group?</span>
-        <select
-          value={group}
-          onChange={(e) => {
-            onChange("group", e.target.value);
-            if (e.target.value !== "Yes") onChange("group-name", "");
-          }}
-        >
-          <option value="">Select…</option>
-          <option value="Yes">Yes</option>
-          <option value="No">No</option>
-        </select>
-      </label>
-      <FieldError id="group" errors={fieldErrors} />
-      {group === "Yes" && (
-        <label className="field" data-field="group-name">
-          <span>
-            Group name <span className="optional">Optional</span>
-          </span>
-          <input
-            value={String(values["group-name"] ?? "")}
-            onChange={(e) => onChange("group-name", e.target.value)}
-          />
-        </label>
+          <FieldError id={MERCHANT_UBO_KEYS.roles} errors={fieldErrors} />
+        </section>
       )}
     </>
   );
 }
 
-function PricingStep({ values, onChange, fieldErrors }: Omit<Props, "step" | "pickers" | "onPickerChange">) {
-  const markets = parseMarkets(values);
-  const future = parseJsonList<FutureMethod>(values["merchant-future-methods"]);
-
-  const methodCurrencyLines: string[] = [];
-  for (const m of markets) {
-    for (const meth of m.methods ?? []) {
-      const mLabel = namedMethodLabel(meth.family, meth.method) || methodFamilyLabel(meth.family);
-      for (const c of meth.currencies ?? []) {
-        const avg = c.unknown ? null : deriveAverage(c.monthlyValue, c.monthlyCount);
-        methodCurrencyLines.push(
-          `${m.name || "Market"} · ${mLabel} · ${c.currency || "—"}${
-            avg !== null ? ` · avg estimate ${avg.toLocaleString(undefined, { maximumFractionDigits: 2 })}` : ""
-          }`
-        );
-      }
-    }
-  }
-
-  function saveFuture(next: FutureMethod[]) {
-    onChange("merchant-future-methods", JSON.stringify(next));
-  }
-
-  return (
-    <>
-      <p className="lead">Pricing and additional requirements</p>
-
-      <label className="field" data-field="merchant-target-rate">
-        <span>
-          Target blended processing rate (%) <span className="optional">Optional</span>
-        </span>
-        <input
-          type="number"
-          min={0}
-          step={0.01}
-          value={String(values["merchant-target-rate"] ?? values["target-rate"] ?? "")}
-          onChange={(e) => {
-            onChange("merchant-target-rate", e.target.value);
-            onChange("target-rate", e.target.value);
-          }}
-        />
-        <small className="hint">Helpful for matching but not required.</small>
-      </label>
-
-      <div className="panel mb-4">
-        <p className="field-label">Methods and currencies from market schedule</p>
-        {methodCurrencyLines.length ? (
-          <ul className="hint">
-            {methodCurrencyLines.map((line, i) => (
-              <li key={i}>{line}</li>
-            ))}
-          </ul>
-        ) : (
-          <p className="hint">No markets captured yet.</p>
-        )}
-        <p className="hint">Edit markets on the previous market schedule step to change this list.</p>
-      </div>
-
-      <div className="panel mb-4" data-field="merchant-future-methods">
-        <p className="field-label">
-          Future payment methods <span className="optional">Optional</span>
-        </p>
-        {future.map((row) => (
-          <div key={row.id} className="panel nested-panel mb-3">
-            <div className="flex justify-between items-center gap-3 mb-2">
-              <h3 className="mt-0 mb-0">Future method</h3>
-              <button
-                type="button"
-                className="mini"
-                onClick={() => saveFuture(future.filter((f) => f.id !== row.id))}
-              >
-                Remove
-              </button>
-            </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <label className="field">
-                <span>Family</span>
-                <select
-                  value={row.family}
-                  onChange={(e) =>
-                    saveFuture(
-                      future.map((f) =>
-                        f.id === row.id ? { ...f, family: e.target.value, method: "" } : f
-                      )
-                    )
-                  }
-                >
-                  <option value="">Select…</option>
-                  {MERCHANT_METHOD_FAMILIES.map((fam) => (
-                    <option key={fam.id} value={fam.id}>
-                      {fam.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="field">
-                <span>Method</span>
-                <select
-                  value={row.method}
-                  onChange={(e) =>
-                    saveFuture(future.map((f) => (f.id === row.id ? { ...f, method: e.target.value } : f)))
-                  }
-                >
-                  <option value="">Select…</option>
-                  {namedMethodsForFamily(row.family).map((nm) => (
-                    <option key={nm.id} value={nm.id}>
-                      {nm.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-            <label className="checkline">
-              <input
-                type="checkbox"
-                checked={row.notDecided === true}
-                onChange={(e) =>
-                  saveFuture(
-                    future.map((f) =>
-                      f.id === row.id
-                        ? {
-                            ...f,
-                            notDecided: e.target.checked,
-                            market: e.target.checked ? "" : f.market,
-                            currency: e.target.checked ? "" : f.currency,
-                          }
-                        : f
-                    )
-                  )
-                }
-              />
-              <span>Not yet decided (market / currency)</span>
-            </label>
-            {!row.notDecided && (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <label className="field">
-                  <span>Planned market</span>
-                  <input
-                    value={row.market ?? ""}
-                    onChange={(e) =>
-                      saveFuture(future.map((f) => (f.id === row.id ? { ...f, market: e.target.value } : f)))
-                    }
-                  />
-                </label>
-                <label className="field">
-                  <span>Planned currency</span>
-                  <select
-                    value={row.currency ?? ""}
-                    onChange={(e) =>
-                      saveFuture(
-                        future.map((f) => (f.id === row.id ? { ...f, currency: e.target.value } : f))
-                      )
-                    }
-                  >
-                    <option value="">Select…</option>
-                    {MERCHANT_PROCESSING_CURRENCIES.map((c) => (
-                      <option key={c} value={c}>
-                        {c}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
-            )}
-            <label className="checkline">
-              <input
-                type="checkbox"
-                checked={row.forDiscussion === true}
-                onChange={(e) =>
-                  saveFuture(
-                    future.map((f) => (f.id === row.id ? { ...f, forDiscussion: e.target.checked } : f))
-                  )
-                }
-              />
-              <span>For discussion</span>
-            </label>
-          </div>
-        ))}
-        <button
-          type="button"
-          className="btn"
-          onClick={() =>
-            saveFuture([
-              ...future,
-              {
-                id: newId("future"),
-                family: "",
-                method: "",
-                market: "",
-                currency: "",
-                notDecided: false,
-                forDiscussion: false,
-              },
-            ])
-          }
-        >
-          Add future payment method
-        </button>
-        <FieldError id="merchant-future-methods" errors={fieldErrors} />
-      </div>
-    </>
-  );
-}
-
-export function MerchantSteps({ step, values, pickers, onChange, onPickerChange, fieldErrors }: Props) {
+export function MerchantSteps({
+  step,
+  values,
+  pickers,
+  onChange,
+  onPickerChange,
+  fieldErrors,
+  applicationId = null,
+  guidedMode,
+  onFieldErrors,
+}: Props) {
   if (!isMerchantRoute(values)) return null;
 
-  if (step === 2) {
+  if (step === MERCHANT_STEP.quickCheck) {
+    return (
+      <MerchantQuickCheck
+        values={values}
+        pickers={pickers}
+        onChange={onChange}
+        onPickerChange={onPickerChange}
+        fieldErrors={fieldErrors}
+        onFieldErrors={onFieldErrors}
+        guidedMode={guidedMode}
+        applicationId={applicationId}
+      />
+    );
+  }
+  if (step === MERCHANT_STEP.contact) {
+    return <MerchantContactStep applicationId={applicationId} values={values} onChange={onChange} fieldErrors={fieldErrors} />;
+  }
+  if (step === MERCHANT_STEP.entity) {
+    return <MerchantEntityStep values={values} onChange={onChange} fieldErrors={fieldErrors} />;
+  }
+  if (step === MERCHANT_STEP.business) {
     return (
       <BusinessActivityStep
         values={values}
@@ -881,12 +880,7 @@ export function MerchantSteps({ step, values, pickers, onChange, onPickerChange,
       />
     );
   }
-
-  if (step === 3 && isCombinedBankMerchant(values)) {
-    return <BankRequirementsStep values={values} onChange={onChange} fieldErrors={fieldErrors} />;
-  }
-
-  if (step === 4) {
+  if (step === MERCHANT_STEP.ownership) {
     return (
       <OwnershipStep
         values={values}
@@ -897,8 +891,7 @@ export function MerchantSteps({ step, values, pickers, onChange, onPickerChange,
       />
     );
   }
-
-  if (step === 7) {
+  if (step === MERCHANT_STEP.channels) {
     return (
       <ChannelsStep
         values={values}
@@ -909,22 +902,22 @@ export function MerchantSteps({ step, values, pickers, onChange, onPickerChange,
       />
     );
   }
-
-  if (step === 8) {
+  if (step === MERCHANT_STEP.markets) {
     return <MarketSchedule values={values} onChange={onChange} fieldErrors={fieldErrors} />;
   }
-
-  if (step === 9) {
+  if (step === MERCHANT_STEP.history) {
     return <HistoryStep values={values} onChange={onChange} fieldErrors={fieldErrors} />;
   }
-
-  if (step === 10) {
-    return <PricingStep values={values} onChange={onChange} fieldErrors={fieldErrors} />;
+  if (step === MERCHANT_STEP.settlement) {
+    return (
+      <SettlementStep
+        values={values}
+        pickers={pickers}
+        onChange={onChange}
+        onPickerChange={onPickerChange}
+        fieldErrors={fieldErrors}
+      />
+    );
   }
-
-  if (step === 11) {
-    return <SettlementStep values={values} onChange={onChange} fieldErrors={fieldErrors} />;
-  }
-
   return null;
 }
